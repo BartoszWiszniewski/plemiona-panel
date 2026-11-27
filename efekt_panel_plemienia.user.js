@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Efekt Motyla: panel plemienia
 // @namespace    efekt-motyla
-// @version      3.10.2
+// @version      4.4.1
 // @description  Panel zarządzania plemieniem: skan członu, listy do selekcji, eksport i tabelki na mapie.
 // @homepageURL  https://github.com/BartoszWiszniewski/plemiona-panel
 // @updateURL    https://raw.githubusercontent.com/BartoszWiszniewski/plemiona-panel/main/efekt_panel_plemienia.user.js
@@ -64,11 +64,11 @@
   function kafel(tytul, wartosc2, kolor) {
     const pudelko = el("div");
     pudelko.style.cssText = "flex:1;min-width:64px;padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.65);box-shadow:inset 0 0 0 1px rgba(90,50,20,.14)";
-    const liczba7 = el("div", { textContent: wartosc2 });
-    liczba7.style.cssText = `font-size:16px;font-weight:bold;line-height:1.2;color:${kolor}`;
+    const liczba6 = el("div", { textContent: wartosc2 });
+    liczba6.style.cssText = `font-size:16px;font-weight:bold;line-height:1.2;color:${kolor}`;
     const opis2 = el("div", { textContent: tytul });
     opis2.style.cssText = "font-size:10px;color:#6d5a43";
-    pudelko.append(liczba7, opis2);
+    pudelko.append(liczba6, opis2);
     return pudelko;
   }
   function kafleObstawy(p) {
@@ -172,14 +172,13 @@
     kiszeniePaczek: 5,
     // Ile jednostek daje 1 paczkę. 50 pików i 10 CK to 0,5 + 0,5 = 1 paczka.
     paczka: { spear: 100, sword: 100, heavy: 20 },
-    // Ocena rozwoju między skanami: minimalny odstęp w dniach, poniżej ilu punktów wzrost nie liczy się
-    // jako rozwój, od ilu ludności ubytek wojska to „straty”, od ilu ludności przyrost offu to „nowy OFF”,
-    // a od ilu nowych pokonanych (RA + RO + RW) gracz „walczy”.
-    stagnacja: { dni: 3, punkty: 100, straty: 500, nowyOff: 1e3, walka: 1e3 },
+    // Zwiad należy do paczki, ale paczki liczymy z wojska, a brak zwiadu pokazujemy obok jako osobny brak.
+    zwiadNaPaczke: 10,
+    // Ocena rozwoju: minimalny odstęp w dniach i o ile procent wojska musi się zmienić, żeby to były „straty” albo „nowy OFF”.
+    // Reszta ocen nie ma progów: „walczy” liczy się względem mediany członu, a „bez rozwoju” to brak jakiegokolwiek wzrostu.
+    stagnacja: { dni: 3, procent: 10 },
     // Ile dni po dołączeniu do plemienia nie wolno wysyłać ani dostawać wsparcia.
     blokadaDni: 3,
-    // Selekcja liczy zestawem reguł z zakładki Reguły. Tu tylko, którego używa ten radny.
-    selekcja: { aktywne: null },
     // Pochwała za obstawy, gdy gracz wysłał co najmniej taki procent swojego deffu na wioski z planu.
     pochwalaUdzial: 50,
     prosba: PROSBA_DOMYSLNA,
@@ -296,8 +295,11 @@
     const wioski3 = [];
     const gracze2 = [];
     const czlony = [];
-    for (const czlon of Object.values(dane2.czlony)) {
-      const graczeCzlonu = Object.values(czlon.gracze);
+    const nowszeNajpierw = Object.values(dane2.czlony).sort((a, b) => String(b.data).localeCompare(String(a.data)));
+    const widziani = /* @__PURE__ */ new Set();
+    for (const czlon of nowszeNajpierw) {
+      const graczeCzlonu = Object.values(czlon.gracze).filter((g) => !widziani.has(g.id));
+      graczeCzlonu.forEach((g) => widziani.add(g.id));
       let wioskiCzlonu = 0;
       let bezDostepu = 0;
       for (const gracz of graczeCzlonu) {
@@ -392,7 +394,12 @@
   }
 
   // src/rdzen/postepObstawy.js
-  var zaokraglij = (liczba7) => Math.round(liczba7 * 10) / 10;
+  var zaokraglij = (liczba6) => Math.round(liczba6 * 10) / 10;
+  function zwiadObstawy(cel, stoi, wDrodze2, zwiadNaPaczke) {
+    const wymagany = cel.zwiad ?? Math.ceil(cel.paczek * zwiadNaPaczke);
+    const droga = wDrodze2 ?? 0;
+    return { wymagany, stoi, wDrodze: droga, brakuje: stoi === null ? null : Math.max(0, wymagany - stoi - droga) };
+  }
   function postepObstawy(plan, gotowe, wDrodze2) {
     const droga = wDrodze2 ?? 0;
     if (gotowe === null || gotowe === void 0) {
@@ -646,11 +653,16 @@
     const nadciagaNadawcy = rozbijRozkazy(nadciaga?.rozkazy, u.paczka);
     const nadciagaPaczki = nadciaga?.suma ? liczPaczki(nadciaga.suma, u.paczka) : null;
     const postep = postepObstawy(cel.paczek, stoi, nadciagaPaczki ?? wDrodze2);
+    let zwiadStoi = null;
+    if (skan?.widoczne) zwiadStoi = nadawcy.reduce((suma3, n) => suma3 + (n.jednostki.spy || 0), 0);
+    else if (wioska?.wsparcie) zwiadStoi = wioska.wsparcie.spy || 0;
+    const zwiad = zwiadObstawy(cel, zwiadStoi, nadciaga?.suma?.spy ?? wioska?.wDrodze?.spy ?? 0, u.zwiadNaPaczke);
     return {
       ...cel,
       stoi,
       zrodlo,
       postep,
+      zwiad,
       wDrodze: wDrodze2,
       historia: historia2,
       straty,
@@ -668,7 +680,9 @@
       widoczne: Boolean(skan?.widoczne)
     };
   }
-  function modelAktywnosci(gracz, cele, wioski3, pelne, u) {
+  function modelAktywnosci(gracz, wszystkieCele, wioski3, u) {
+    const cele = wszystkieCele.filter((c) => !c.czlon || c.czlon === gracz.czlon);
+    const pelne = cele.length > 0 && cele.every((c) => c.widoczne);
     const wyslane = cele.flatMap((c) => c.nadawcy.filter((n) => n.idGracza === gracz.id));
     const paczki2 = Math.round(wyslane.reduce((suma3, n) => suma3 + n.paczki, 0) * 10) / 10;
     const odGracza = cele.flatMap((c) => c.naGraczy.filter((n) => n.nick === gracz.nick));
@@ -683,6 +697,7 @@
     if (paczki2 > 0) status = "wysyła";
     else if (rozkazy > 0) status = "w drodze";
     else if (naFroncie) status = "front";
+    else if (!cele.length) status = "bez celów";
     else if (pelne) status = "ignoruje";
     return {
       czlon: gracz.czlon,
@@ -700,7 +715,7 @@
   function zbudujObstawy(dane2, model, u) {
     const cele = Object.values(dane2.plan).map((cel) => modelCelu(cel, dane2, model.wioski, u));
     const pelne = cele.length > 0 && cele.every((c) => c.widoczne) && model.brakujaceCzlony.length === 0;
-    const aktywnosc2 = model.gracze.map((g) => modelAktywnosci(g, cele, model.wioski, pelne, u));
+    const aktywnosc2 = model.gracze.map((g) => modelAktywnosci(g, cele, model.wioski, u));
     const znane = new Set(aktywnosc2.map((a) => a.id));
     const nasi = new Set(aktywnosc2.map((a) => a.nick));
     const obcy = /* @__PURE__ */ new Map();
@@ -810,6 +825,8 @@
       punkty: roznica(stary.punkty, nowy.punkty),
       wioski: roznica(stary.wioski, nowy.wioski),
       wojsko: wojsko2,
+      wojskoPrzed: stary.wojsko ? ludnosc2(stary.wojsko, [...JEDNOSTKI_DEFF, ...JEDNOSTKI_OFF]) : null,
+      offPrzed: ludnosc2(stary.wojsko, JEDNOSTKI_OFF),
       deff: roznica(ludnosc2(stary.wojsko, JEDNOSTKI_DEFF), ludnosc2(nowy.wojsko, JEDNOSTKI_DEFF)),
       off: roznica(ludnosc2(stary.wojsko, JEDNOSTKI_OFF), ludnosc2(nowy.wojsko, JEDNOSTKI_OFF)),
       snob: stary.wojsko && nowy.wojsko ? (nowy.wojsko.snob || 0) - (stary.wojsko.snob || 0) : null
@@ -820,10 +837,12 @@
     const { punkty, wioski: wioski3, deff, off } = porownanie;
     if ([punkty, wioski3, deff, off].includes(null)) return { ocena: null, powod: "brak danych w jednym ze skanów" };
     const s = u.stagnacja;
-    if (wioski3 < 0 || deff + off <= -s.straty) return { ocena: "straty", powod: null };
+    const czesc = (wartosc2) => (wartosc2 || 0) * s.procent / 100;
+    const spadek = -(deff + off);
+    if (wioski3 < 0 || spadek > 0 && spadek >= czesc(porownanie.wojskoPrzed)) return { ocena: "straty", powod: null };
     if (godziny < s.dni * 24) return { ocena: null, powod: `odstęp krótszy niż ${s.dni} dni` };
-    if (punkty < s.punkty && wioski3 <= 0 && deff <= 0 && off <= 0) return { ocena: "bez rozwoju", powod: null };
-    if (off >= s.nowyOff) return { ocena: "nowy OFF", powod: null };
+    if (punkty <= 0 && wioski3 <= 0 && deff <= 0 && off <= 0) return { ocena: "bez rozwoju", powod: null };
+    if (off > 0 && off >= czesc(porownanie.offPrzed)) return { ocena: "nowy OFF", powod: null };
     return { ocena: "rozwija się", powod: null };
   }
   function porownajCzlony(dane2, model, u, okres, teraz2 = Date.now()) {
@@ -905,8 +924,10 @@
       historiaObstaw: {},
       wysylki: {},
       puls: { migawki: [], nicki: {} },
-      reguly: {},
+      selekcja: {},
+      naruszenia: { wpisy: {}, ra: {} },
       dolaczenia: {},
+      statusy: {},
       ...tekst ? JSON.parse(tekst) : {}
     };
     dane2.historia = rozpakujHistorie(dane2.historia);
@@ -934,8 +955,7 @@
       ...zapisane,
       stagnacja: { ...USTAWIENIA_DOMYSLNE.stagnacja, ...zapisane.stagnacja || {} },
       prosba: { ...USTAWIENIA_DOMYSLNE.prosba, ...zapisane.prosba || {} },
-      wysylka: { ...USTAWIENIA_DOMYSLNE.wysylka, ...zapisane.wysylka || {} },
-      selekcja: { aktywne: zapisane.selekcja?.aktywne || null }
+      wysylka: { ...USTAWIENIA_DOMYSLNE.wysylka, ...zapisane.wysylka || {} }
     };
   }
   function zapiszUstawienia(swiat, ustawienia) {
@@ -1210,8 +1230,8 @@
     if (cel) pudelko.appendChild(sekcjaPlanu(cel));
     if (wioska) {
       pudelko.appendChild(el("div", { className: "em-sekcja" }, tabelaWojsk(wioska)));
-      const siatka = siatkaBudynkow(wioska.budynki);
-      if (siatka) pudelko.appendChild(el("div", { className: "em-sekcja" }, siatka));
+      const siatka2 = siatkaBudynkow(wioska.budynki);
+      if (siatka2) pudelko.appendChild(el("div", { className: "em-sekcja" }, siatka2));
     }
     return pudelko;
   }
@@ -1278,7 +1298,7 @@
       brakuje: paczki(cel.brakuje),
       odGracza: paczki(gracz.paczkiTeraz),
       uzupelnic: paczkiTekst2,
-      przyklad: przykladJednostek(uzupelnic, u.paczka) || "wg ustaleń",
+      przyklad: uzupelnic ? `${przykladJednostek(uzupelnic, u.paczka)} i ${Math.ceil(uzupelnic * u.zwiadNaPaczke)} zwiadu` : "wg ustaleń",
       powod
     };
     return {
@@ -1398,9 +1418,9 @@
   var NA_STRONIE = 15;
   var MAKS_STRON = 8;
   var DOBA = 864e5;
-  function naDate([dzien3, miesiac, godzina2, minuta], teraz2) {
+  function naDate([dzien4, miesiac, godzina2, minuta], teraz2) {
     const rok = new Date(teraz2).getFullYear();
-    const data = new Date(rok, Number(miesiac) - 1, Number(dzien3), Number(godzina2), Number(minuta));
+    const data = new Date(rok, Number(miesiac) - 1, Number(dzien4), Number(godzina2), Number(minuta));
     if (data.getTime() > teraz2 + DOBA) data.setFullYear(rok - 1);
     return data;
   }
@@ -1544,10 +1564,16 @@
     }
     return bilans;
   }
-  function ocenPuls(w, pelnyOkres, u) {
+  function mediana(wartosci) {
+    if (!wartosci.length) return null;
+    const lista = [...wartosci].sort((a, b) => a - b);
+    const srodek = Math.floor(lista.length / 2);
+    return lista.length % 2 ? lista[srodek] : (lista[srodek - 1] + lista[srodek]) / 2;
+  }
+  function ocenPuls(w, pelnyOkres, medianaWalki) {
     if (w.punkty === null) return null;
-    if (w.walka >= u.stagnacja.walka) return "walczy";
-    if (w.punkty >= u.stagnacja.punkty || w.wioski > 0) return "rozwija się";
+    if (w.walka > 0 && w.walka >= medianaWalki) return "walczy";
+    if (w.punkty > 0 || w.wioski > 0) return "rozwija się";
     if (w.wioski < 0) return "traci wioski";
     return pelnyOkres ? "bez ruchu" : null;
   }
@@ -1559,7 +1585,7 @@
     const bazowi = baza2 ? czlonyGraczy(baza2) : /* @__PURE__ */ new Map();
     const godziny = baza2 ? (new Date(nowa.data) - new Date(baza2.data)) / GODZINA : null;
     const pelnyOkres = godziny !== null && godziny >= u.stagnacja.dni * 24;
-    return [...czlonyGraczy(nowa)].map(([id, { tag, stan }]) => {
+    const wiersze = [...czlonyGraczy(nowa)].map(([id, { tag, stan }]) => {
       const stary = bazowi.get(id)?.stan || null;
       const roznica2 = (pole2) => stary ? stan[pole2] - stary[pole2] : null;
       const wiersz = {
@@ -1581,8 +1607,10 @@
         pelnyOkres,
         nowy: Boolean(baza2) && !stary
       };
-      return { ...wiersz, ocena: ocenPuls(wiersz, pelnyOkres, u) };
+      return wiersz;
     });
+    const walkaCzlonu = (tag) => mediana(wiersze.filter((w) => w.czlon === tag && w.walka !== null).map((w) => w.walka));
+    return wiersze.map((w) => ({ ...w, ocena: ocenPuls(w, pelnyOkres, walkaCzlonu(w.czlon) ?? 0) }));
   }
   var PRESETY_RANKINGU = {
     wszyscy: { nazwa: "Wszyscy", filtr: () => true },
@@ -1671,6 +1699,8 @@
     const straty = koordWioski ? porownajZeWzorcem(historiaWioski(dane2, koordWioski), rekord, ustawienia.paczka) : null;
     const wDrodze2 = wioska?.wDrodze ? liczPaczki(wioska.wDrodze, ustawienia.paczka) : null;
     const postep = cel ? postepObstawy(cel.paczek, stoi, nadciaga.paczki ?? wDrodze2) : null;
+    const zwiadStoi = rekord?.widoczne ? rekord.wiersze.reduce((s, n) => s + (n.jednostki.spy || 0), 0) : wioska?.wsparcie?.spy ?? null;
+    const zwiad = cel ? zwiadObstawy(cel, zwiadStoi, nadciaga.suma?.spy ?? wioska?.wDrodze?.spy ?? 0, ustawienia.zwiadNaPaczke) : null;
     return {
       id: String(id),
       koord: koordWioski,
@@ -1685,6 +1715,7 @@
       zrodloStoi,
       wDrodze: wDrodze2,
       postep,
+      zwiad,
       brakuje: postep ? postep.brakuje : null,
       procent: cel && stoi !== null ? Math.round(stoi / cel.paczek * 100) : null,
       dataSkanu,
@@ -1775,15 +1806,25 @@
 
   // src/rdzen/forumObstaw.js
   var TABELA = /(\[table\]\s*\[\*\*\][^\n]*Cordy[^\n]*\[\/\*\*\])([\s\S]*?)(\[\/table\])/;
-  var KOLUMNA_BLOKADY = "Blokada do";
+  var NAGLOWEK = "[**]Nr[||]Cordy[||]Ilość paczek[||]Pozostało[||]Brak zwiadu[||]Priorytet[||]Blokada do[/**]";
   var PRZYPIS_BLOKADY = /\s*blokada do [\d.]+ [\d:]+/;
   var liczba = (v) => typeof v === "number" ? v.toLocaleString("pl-PL") : "";
   function czytajWiersze(tekst) {
     const tabela2 = TABELA.exec(tekst);
     if (!tabela2) return null;
+    const kolumny = tabela2[1].replace(/^[\s\S]*?\[\*\*\]/, "").replace("[/**]", "").split("[||]").map((k) => k.trim());
     return tabela2[2].split("\n").map((l) => l.trim()).filter((l) => l.startsWith("[*]")).map((linia) => {
-      const [nr, cordy = "", paczek = "", pozostalo = "", priorytet = "", blokada = ""] = linia.slice(3).split("[|]");
-      return { nr: Number(nr), koord: /\d{1,3}\|\d{1,3}/.exec(cordy)?.[0] || null, paczek, pozostalo, priorytet, blokada };
+      const komorki = linia.slice(3).split("[|]");
+      const komorka = (nazwa) => kolumny.includes(nazwa) ? komorki[kolumny.indexOf(nazwa)] ?? "" : "";
+      return {
+        nr: Number(komorki[0]),
+        koord: /\d{1,3}\|\d{1,3}/.exec(komorka("Cordy"))?.[0] || null,
+        paczek: komorka("Ilość paczek"),
+        pozostalo: komorka("Pozostało"),
+        zwiad: komorka("Brak zwiadu") || komorka("Zwiad"),
+        priorytet: komorka("Priorytet"),
+        blokada: komorka("Blokada do")
+      };
     });
   }
   function formatBlokady(koniec) {
@@ -1796,7 +1837,10 @@
     return ` ${baza2}`.trimEnd() || " ";
   }
   var pozostaloCelu = (cel) => cel.pozostalo ?? cel.postep?.brakuje ?? null;
-  var czyObstawiona = (cel) => (cel.pozostalo ?? cel.postep?.brakuje ?? null) === 0;
+  var czyObstawiona = (cel) => {
+    if (cel.pozostalo === 0) return true;
+    return (cel.pozostalo ?? cel.postep?.brakuje ?? null) === 0 && !cel.zwiad?.brakuje;
+  };
   function uloz(cele, stare) {
     const zPosta = new Map(stare.filter((w) => w.koord).map((w) => [w.koord, w.nr]));
     const miejsce = (cel) => zPosta.get(cel.koord) ?? cel.nr ?? Infinity;
@@ -1813,13 +1857,14 @@
       const priorytet = komorkaPriorytetu(cel, stary?.priorytet);
       const koniec = cel.blokada ?? blokadaGracza(ruchy2, cel.idGracza);
       const blokada = koniec ? formatBlokady(koniec.koniecBlokady) : "";
+      const zwiad = (cel.zwiad?.brakuje ?? null) === null ? stary?.zwiad ?? "" : liczba(cel.zwiad.brakuje);
       const paczek = String(cel.paczek);
       let zmiana = "nowa";
-      if (stary) zmiana = stary.nr === nr && stary.paczek === paczek && stary.pozostalo === pozostalo && stary.priorytet === priorytet && stary.blokada === blokada ? "bez zmian" : "zmieniona";
-      return { nr, koord: cel.koord, paczek, pozostalo, priorytet, blokada, zmiana, linia: `[*]${nr}[|][coord]${cel.koord}[/coord][|]${paczek}[|]${pozostalo}[|]${priorytet}[|]${blokada}` };
+      if (stary) zmiana = stary.nr === nr && stary.paczek === paczek && stary.pozostalo === pozostalo && stary.zwiad === zwiad && stary.priorytet === priorytet && stary.blokada === blokada ? "bez zmian" : "zmieniona";
+      return { nr, koord: cel.koord, paczek, pozostalo, zwiad, priorytet, blokada, zmiana, linia: `[*]${nr}[|][coord]${cel.koord}[/coord][|]${paczek}[|]${pozostalo}[|]${zwiad}[|]${priorytet}[|]${blokada}` };
     });
     const nrPustego = wiersze.length + 1;
-    wiersze.push({ nr: nrPustego, koord: null, zmiana: "pusta", linia: `[*]${nrPustego}[|][|]0[|]0[|] [|]` });
+    wiersze.push({ nr: nrPustego, koord: null, zmiana: "pusta", linia: `[*]${nrPustego}[|][|]0[|]0[|]0[|] [|]` });
     for (const stary of stare.filter((w) => w.koord && !wiersze.some((x) => x.koord === w.koord))) {
       wiersze.push({ nr: stary.nr, koord: null, usunieta: stary.koord, zmiana: obstawione.includes(stary.koord) ? "obstawiona" : "usunięta", linia: null });
     }
@@ -1827,7 +1872,7 @@
   }
   function podmienWiersze(tekst, wiersze) {
     return tekst.replace(TABELA, (_, staryPoczatek, __, koniec) => {
-      const poczatek = staryPoczatek.includes(KOLUMNA_BLOKADY) ? staryPoczatek : staryPoczatek.replace("[/**]", `[||]${KOLUMNA_BLOKADY}[/**]`);
+      const poczatek = staryPoczatek.replace(/\[\*\*\][\s\S]*\[\/\*\*\]/, NAGLOWEK);
       return `${poczatek}
 
 ${wiersze.filter((w) => w.linia).map((w) => w.linia).join("\n")}
@@ -2181,7 +2226,7 @@ ${tabela(
     const body = new URLSearchParams({ to: odbiorca, subject: temat, text: tresc2, extended: "0", send: "Wyślij", h });
     const odpowiedz = await fetchFn(urlWysylki(), { method: "POST", body, credentials: "same-origin", redirect: "manual" });
     if (odpowiedz.type === "opaqueredirect" || odpowiedz.status >= 300 && odpowiedz.status < 400) {
-      return { wynik: "wysłano", szczegoly: "przekierowanie po wysłaniu (rozpoznanie niesprawdzone w grze)" };
+      return { wynik: "wysłano", szczegoly: "przekierowanie po wysłaniu" };
     }
     if (odpowiedz.status === 429) return { wynik: "nieznany", szczegoly: "HTTP 429: gra ogranicza zapytania" };
     if (!odpowiedz.ok) return { wynik: "nieznany", szczegoly: `HTTP ${odpowiedz.status}` };
@@ -2312,6 +2357,25 @@ ${tabela(
     return lista.sort((a, b) => Number(Boolean(a.pominieta)) - Number(Boolean(b.pominieta)) || b.uzupelnic - a.uzupelnic || a.nick.localeCompare(b.nick, "pl"));
   }
 
+  // src/ui/edycjaObstawy.js
+  function polaEdycjiObstawy(cel, { brakuje, wymaganyZwiad, klasaPola }) {
+    const liczba6 = (wartosc2, opcje2 = {}) => el("input", { type: "number", className: klasaPola, min: "0", step: "any", value: wartosc2 ?? "", ...opcje2 });
+    const paczek = liczba6(cel.paczek, { min: "1" });
+    const zwiad = liczba6(cel.zwiad, { placeholder: wymaganyZwiad ?? "", title: "Ile zwiadu ma stać. Puste: liczba paczek razy zwiad na paczkę z zakładki Dane." });
+    const pozostalo = liczba6(cel.pozostalo, { placeholder: brakuje ?? "", title: "Puste: liczy panel. 0 zdejmuje wioskę z tabeli na forum." });
+    const priorytet = el("input", { type: "checkbox", checked: cel.priorytet === void 0 ? true : Boolean(cel.priorytet) });
+    const opcjonalna = (pole2) => pole2.value.trim() === "" ? null : Number(pole2.value);
+    return {
+      elementy: ["Paczek:", paczek, "Zwiad:", zwiad, "Pozostało:", pozostalo, el("label", {}, priorytet, " priorytet")],
+      wartosci: () => ({
+        paczek: Number(paczek.value) || cel.paczek,
+        zwiad: opcjonalna(zwiad),
+        pozostalo: opcjonalna(pozostalo),
+        priorytet: priorytet.checked
+      })
+    };
+  }
+
   // src/mapa/widokWioski.js
   var STARE_H = 24;
   function sekcja(tytul, ...tresc2) {
@@ -2366,21 +2430,10 @@ ${tabela(
     const celDoProsby = { ...w.cel, stoi: w.stoi, brakuje: w.brakuje };
     const wzorzec = w.straty?.wzorzec || null;
     const nieStoja = (w.straty?.gracze || []).filter((g) => g.status === "nie stoi");
-    const paczek = el("input", { type: "number", className: "em-pole", min: "1", value: String(w.cel.paczek) });
-    const priorytet = el("input", { type: "checkbox", checked: w.cel.priorytet === void 0 ? true : Boolean(w.cel.priorytet) });
+    const pola = polaEdycjiObstawy(w.dane.plan[w.cel.koord] || w.cel, { brakuje: w.brakuje, wymaganyZwiad: w.zwiad.wymagany, klasaPola: "em-pole" });
     const zapisz = el("button", { type: "button", className: "em-btn", textContent: "Zapisz" });
-    const pozostalo = el("input", {
-      type: "number",
-      className: "em-pole",
-      min: "0",
-      step: "any",
-      value: w.cel.pozostalo ?? "",
-      placeholder: w.brakuje ?? "",
-      title: "Puste: liczy panel. 0 usuwa wioskę z tabeli na forum."
-    });
     zapisz.addEventListener("click", async () => {
-      const reczne = pozostalo.value.trim() === "" ? null : Number(pozostalo.value);
-      zmienCel(swiat, w.cel.koord, { paczek: Number(paczek.value) || w.cel.paczek, priorytet: priorytet.checked, pozostalo: reczne });
+      zmienCel(swiat, w.cel.koord, pola.wartosci());
       naDodaj();
       await naForum(swiat, w.cel.koord);
       naDodaj();
@@ -2388,7 +2441,8 @@ ${tabela(
     return sekcja(
       "Obstawa",
       kafleObstawy(w.postep),
-      el("div", { className: "em-wiersz" }, "Paczek:", paczek, "Pozostało:", pozostalo, el("label", {}, priorytet, " priorytet"), zapisz, stanForum),
+      el("div", { className: w.zwiad.brakuje ? "em-zle" : "em-szary", textContent: `Zwiad: stoi ${formatLiczby(w.zwiad.stoi)}, w drodze ${formatLiczby(w.zwiad.wDrodze)} z ${formatLiczby(w.zwiad.wymagany)}, brakuje ${formatLiczby(w.zwiad.brakuje)}.` }),
+      el("div", { className: "em-wiersz" }, ...pola.elementy, zapisz, stanForum),
       w.blokada ? el("div", { className: "em-zle", textContent: `Właściciel ma blokadę wsparcia ${w.blokada.dokladna ? "do" : "najpóźniej do"} ${formatDaty(w.blokada.koniecBlokady)}.` }) : null,
       w.brakuje > 0 ? el("div", { className: "em-szary", textContent: `Brakuje np. ${przykladJednostek(w.brakuje, w.paczka)}.` }) : null,
       el("div", { className: "em-szary", textContent: `Źródło: ${zrodlo}.${wzorzec ? ` Wzorzec z ${formatDaty(wzorzec.data)}: ${formatLiczby(wzorzec.paczki)} paczek.` : " Bez wzorca strat nie liczymy, tylko brak do pełnej paczki."}` }),
@@ -2559,7 +2613,7 @@ ${tabela(
     }
     return sekcja(`Pochodzenie wojska: ${w.wsparcie.nadawcy.length} wysyłek od ${w.wsparcie.naGraczy.length} graczy`, tabela2);
   }
-  function zbudujPanelWioski(w, opcje) {
+  function zbudujPanelWioski(w, opcje2) {
     const budynki2 = siatkaBudynkow(w.wioska?.budynki);
     return el(
       "div",
@@ -2571,7 +2625,7 @@ ${tabela(
         el("div", {}, el("span", { className: "em-tytul", textContent: "Wojsko" }), tabelaWojsk(w.wioska, w.wsparcie.wlasne ? [["Własne (ta strona)", w.wsparcie.wlasne]] : [])),
         el("div", {}, el("span", { className: "em-tytul", textContent: "Budynki" }), budynki2 || el("div", { className: "em-szary", textContent: "Brak danych o budynkach ze skanu." }))
       ),
-      sekcjaObstawy(w, opcje),
+      sekcjaObstawy(w, opcje2),
       sekcjaGraczy(w),
       sekcjaNadciagajacych(w),
       sekcjaNadawcow(w)
@@ -2614,9 +2668,13 @@ ${tabela(
   }
 
   // src/rdzen/dziennik.js
-  var TYPY = { pochwala: "Pochwała", kara: "Kara", notatka: "Notatka" };
-  var PUNKTY_DOMYSLNE = { pochwala: 1, kara: -1, notatka: 0 };
+  var TYPY = { pochwala: "Pochwała", kara: "Kara", kartka: "Żółta kartka", notatka: "Notatka" };
+  var PUNKTY_DOMYSLNE = { pochwala: 1, kara: -1, kartka: -1, notatka: 0 };
   var POWODY = [
+    "brak aktywności",
+    "brak komunikacji",
+    "nieudostępnianie komend",
+    "ignorowanie gry zespołowej",
     "obstawy",
     "brak obstawy",
     "kiszenie deffu",
@@ -2631,7 +2689,7 @@ ${tabela(
   ];
   var teraz = () => (/* @__PURE__ */ new Date()).toISOString();
   var dni = (iso) => (Date.now() - new Date(iso).getTime()) / 864e5;
-  function nowyWpis({ idGracza, nick, czlon, typ, powod, punkty, tekst = "", dowod = "", autor }) {
+  function nowyWpis({ idGracza, nick, czlon, typ, powod, punkty, tekst = "", dowod = "", autor, kiedy = null }) {
     if (!TYPY[typ]) throw new Error(`Nieznany typ wpisu: ${typ}.`);
     if (!idGracza || !nick) throw new Error("Wpis musi wskazywać gracza.");
     const chwila = teraz();
@@ -2646,6 +2704,7 @@ ${tabela(
       tekst: tekst.trim(),
       dowod,
       autor: autor || null,
+      kiedy,
       data: chwila,
       zmieniono: chwila,
       usunieto: false
@@ -2667,6 +2726,7 @@ ${tabela(
     return true;
   }
   var aktywneWpisy = (dane2) => Object.values(dane2.dziennik || {}).filter((w) => !w.usunieto).sort((a, b) => b.data.localeCompare(a.data));
+  var aktywneKartki = (dane2, idGracza) => aktywneWpisy(dane2).filter((w) => w.typ === "kartka" && w.idGracza === String(idGracza));
   var wpisyGracza = (dane2, idGracza) => aktywneWpisy(dane2).filter((w) => w.idGracza === String(idGracza));
   function saldo(wpisy, maksDni = null) {
     const brane = maksDni === null ? wpisy : wpisy.filter((w) => dni(w.data) <= maksDni);
@@ -2723,6 +2783,910 @@ ${tabela(
       }
     }
     return zmiany2;
+  }
+
+  // src/rdzen/mrozenia.js
+  var RODZAJE_MROZEN = {
+    grubas: "Grubasy: zakaz przejmowania wiosek",
+    off: "OFF: zakaz atakowania"
+  };
+  var ZRODLA_NARUSZEN = {
+    przejecie: "plik przejęć gry, dokładny czas",
+    skan: "skan członu, wojsko w drodze",
+    ra: "publiczny ranking pokonanych w ataku"
+  };
+  var DECYZJE = { zezwolono: "miał zezwolenie", naruszenie: "naruszenie", falszywy: "fałszywy alarm" };
+  var JEDNOSTKI_ZNACZNIKI = { grubas: ["snob"], off: ["axe", "light", "marcher", "ram", "catapult", "snob"] };
+  var czas = (data) => new Date(data).getTime();
+  var dzien3 = (data) => new Date(data).toISOString().slice(0, 10);
+  var pusteNaruszenia = () => ({ wpisy: {}, ra: {} });
+  var trwaOd = (m, teraz2) => czas(m.od) <= teraz2;
+  var skonczone = (m, teraz2) => Boolean(m.do) && czas(m.do) <= teraz2;
+  var trwa = (m, teraz2) => trwaOd(m, teraz2) && !skonczone(m, teraz2);
+  var obejmuje = (m, czlon) => !m.czlon || m.czlon === czlon;
+  function zezwolenie(m, idGracza, kiedy) {
+    return (m.wyjatki || []).find((w) => String(w.idGracza) === String(idGracza) && (!w.od || czas(w.od) <= kiedy) && (!w.do || czas(w.do) >= kiedy)) || null;
+  }
+  function zamrozony(mrozenia2, rodzaj, gracz, teraz2) {
+    return mrozenia2.some((m) => m.rodzaj === rodzaj && trwa(m, teraz2) && obejmuje(m, gracz.czlon) && !zezwolenie(m, gracz.id, teraz2));
+  }
+  function stanWpisu(wpis, mrozenia2) {
+    if (wpis.decyzja) return wpis.decyzja;
+    const m = mrozenia2.find((x) => x.id === wpis.mrozenie);
+    return m && zezwolenie(m, wpis.idGracza, czas(wpis.kiedy)) ? "zezwolono" : "do oceny";
+  }
+  var liczySie = (stan) => stan === "do oceny" || stan === "naruszenie";
+  function dopisz(naruszenia, wpis) {
+    if (naruszenia.wpisy[wpis.klucz]) return false;
+    naruszenia.wpisy[wpis.klucz] = { ...wpis, decyzja: null };
+    return true;
+  }
+  function nasGracz(slownik, id, czlony) {
+    const gracz = slownik.gracze.get(String(id));
+    const czlon = gracz?.idPlemienia ? slownik.plemiona.get(gracz.idPlemienia) : null;
+    return gracz && czlony.includes(czlon) ? { id: String(id), nick: gracz.nick, czlon } : null;
+  }
+  function zPrzejec(m, naruszenia, przejecia3, slownik, czlony, teraz2) {
+    let nowe = 0;
+    for (const p of przejecia3) {
+      if (p.czas < czas(m.od) || p.czas > teraz2 || m.do && p.czas > czas(m.do)) continue;
+      const gracz = nasGracz(slownik, p.nowy, czlony);
+      if (!gracz || !obejmuje(m, gracz.czlon)) continue;
+      const wioska = slownik.wioski.get(p.idWioski);
+      const dodany = dopisz(naruszenia, {
+        klucz: `${m.id}|przejecie|${p.idWioski}|${p.czas}`,
+        mrozenie: m.id,
+        rodzaj: m.rodzaj,
+        zrodlo: "przejecie",
+        idGracza: gracz.id,
+        nick: gracz.nick,
+        czlon: gracz.czlon,
+        kiedy: new Date(p.czas).toISOString(),
+        opis: `przejął wioskę ${wioska?.koord || p.idWioski}`
+      });
+      if (dodany) nowe += 1;
+    }
+    return nowe;
+  }
+  var skladWDrodze = (wioska, rodzaj) => JEDNOSTKI_ZNACZNIKI[rodzaj].filter((j) => wioska.wDrodze?.[j] > 0).map((j) => [j, wioska.wDrodze[j]]);
+  function zeSkanow(m, naruszenia, dane2, teraz2) {
+    let nowe = 0;
+    for (const czlon of Object.values(dane2.czlony || {})) {
+      const data = czas(czlon.data);
+      if (!obejmuje(m, czlon.tag) || data < czas(m.od) || data > teraz2 || m.do && data > czas(m.do)) continue;
+      for (const gracz of Object.values(czlon.gracze)) {
+        for (const wioska of Object.values(gracz.wioski)) {
+          const sklad = skladWDrodze(wioska, m.rodzaj);
+          if (!sklad.length) continue;
+          const dodany = dopisz(naruszenia, {
+            klucz: `${m.id}|skan|${wioska.id}|${sklad.flat().join(",")}`,
+            mrozenie: m.id,
+            rodzaj: m.rodzaj,
+            zrodlo: "skan",
+            idGracza: String(gracz.id),
+            nick: gracz.nick,
+            czlon: czlon.tag,
+            kiedy: czlon.data,
+            opis: `w drodze z ${wioska.x}|${wioska.y}: ${sklad.map(([j, ile]) => `${JEDNOSTKI[j]} ${ile}`).join(", ")}`
+          });
+          if (dodany) nowe += 1;
+        }
+      }
+    }
+    return nowe;
+  }
+  function zRankingu(m, naruszenia, ra, slownik, czlony, teraz2) {
+    const stan = {};
+    for (const id of slownik.gracze.keys()) {
+      if (nasGracz(slownik, id, czlony)) stan[id] = ra.get(id) || 0;
+    }
+    const baza2 = naruszenia.ra[m.id];
+    naruszenia.ra[m.id] = { data: new Date(teraz2).toISOString(), stan };
+    if (!baza2) return 0;
+    let nowe = 0;
+    for (const [id, liczba6] of Object.entries(stan)) {
+      const przyrost = liczba6 - (baza2.stan[id] ?? liczba6);
+      if (przyrost <= 0) continue;
+      const gracz = nasGracz(slownik, id, czlony);
+      if (!obejmuje(m, gracz.czlon)) continue;
+      const klucz2 = `${m.id}|ra|${id}|${dzien3(teraz2)}`;
+      const obecny = naruszenia.wpisy[klucz2];
+      if (obecny) {
+        obecny.przyrost += przyrost;
+        obecny.opis = `nowi pokonani w ataku: ${obecny.przyrost}`;
+      } else {
+        dopisz(naruszenia, {
+          klucz: klucz2,
+          mrozenie: m.id,
+          rodzaj: m.rodzaj,
+          zrodlo: "ra",
+          idGracza: id,
+          nick: gracz.nick,
+          czlon: gracz.czlon,
+          kiedy: new Date(teraz2).toISOString(),
+          przyrost,
+          opis: `nowi pokonani w ataku: ${przyrost}`
+        });
+        nowe += 1;
+      }
+    }
+    return nowe;
+  }
+  function wykryjNaruszenia(dane2, mrozenia2, { przejecia: przejecia3 = [], ra = null, slownik = null, czlony = [], teraz: teraz2 = Date.now() }) {
+    dane2.naruszenia = dane2.naruszenia || pusteNaruszenia();
+    let nowe = 0;
+    for (const m of mrozenia2) {
+      if (!trwaOd(m, teraz2)) continue;
+      if (slownik) nowe += zPrzejec(m, dane2.naruszenia, przejecia3, slownik, czlony, teraz2);
+      nowe += zeSkanow(m, dane2.naruszenia, dane2, teraz2);
+      if (m.rodzaj === "off" && ra && slownik && !skonczone(m, teraz2)) nowe += zRankingu(m, dane2.naruszenia, ra, slownik, czlony, teraz2);
+    }
+    return nowe;
+  }
+  function wpisyNaruszen(dane2, mrozenia2, idGracza = null) {
+    return Object.values(dane2.naruszenia?.wpisy || {}).filter((w) => idGracza === null || w.idGracza === String(idGracza)).map((w) => ({ ...w, stan: stanWpisu(w, mrozenia2) })).sort((a, b) => b.kiedy.localeCompare(a.kiedy));
+  }
+  function decyzjaNaruszenia(dane2, klucz2, decyzja, autor) {
+    const wpis = dane2.naruszenia?.wpisy?.[klucz2];
+    if (!wpis) return;
+    Object.assign(wpis, { decyzja, decydowal: decyzja ? autor : null, decyzjaKiedy: decyzja ? (/* @__PURE__ */ new Date()).toISOString() : null });
+  }
+  function polaczNaruszenia(obecne, nowe) {
+    let zmiany2 = 0;
+    for (const [klucz2, wpis] of Object.entries(nowe?.wpisy || {})) {
+      const moj = obecne.wpisy[klucz2];
+      if (!moj) {
+        obecne.wpisy[klucz2] = wpis;
+        zmiany2 += 1;
+      } else if ((wpis.decyzjaKiedy || "") > (moj.decyzjaKiedy || "")) {
+        Object.assign(moj, { decyzja: wpis.decyzja, decydowal: wpis.decydowal, decyzjaKiedy: wpis.decyzjaKiedy });
+        zmiany2 += 1;
+      }
+    }
+    return zmiany2;
+  }
+
+  // src/rdzen/normy.js
+  var BUDYNEK_JEDNOSTKI = {
+    spear: "barracks",
+    sword: "barracks",
+    axe: "barracks",
+    spy: "stable",
+    light: "stable",
+    heavy: "stable",
+    ram: "garage",
+    catapult: "garage"
+  };
+  var NAZWY_SUROWCOW = { wood: "drewno", stone: "glina", iron: "żelazo" };
+  var NAZWY_BUDYNKOW = { barracks: "koszary", stable: "stajnia", garage: "warsztat" };
+  var DOBA_S = 86400;
+  var czasRekrutacji = (jednostka2, poziom, s) => s.jednostki[jednostka2].buildTime * (2 / 3) * 1.06 ** -poziom;
+  var produkcjaKopalni = (poziom, s) => poziom > 0 ? Math.round(s.baseProduction * 1.163118 ** (poziom - 1) * s.speed) : 0;
+  var pojemnoscZagrody = (poziom) => poziom > 0 ? Math.floor(240 * 100 ** ((poziom - 1) / 29)) : 0;
+  function ludnoscBudynkow(budynki2, s) {
+    return Object.entries(budynki2).reduce((suma3, [id, poziom]) => {
+      const budynek = s.budynki[id];
+      return suma3 + (budynek && poziom > 0 ? Math.round(budynek.pop * budynek.popFactor ** (poziom - 1)) : 0);
+    }, 0);
+  }
+  function ludnoscWojska(wojsko2, s) {
+    return Object.entries(wojsko2).reduce((suma3, [id, ile]) => suma3 + (ile || 0) * (s.jednostki[id]?.pop || 0), 0);
+  }
+  function zagrodaWioski(wioska, s) {
+    if (!wioska.budynki || !wioska.wlasne) return null;
+    const naWojsko = pojemnoscZagrody(wioska.budynki.farm || 0) - ludnoscBudynkow(wioska.budynki, s);
+    return { naWojsko, wolne: naWojsko - ludnoscWojska(wioska.wlasne, s) };
+  }
+  function maksProdukcji(wioska, sklad, s, udzial, dni2 = 7) {
+    const zagroda = zagrodaWioski(wioska, s);
+    if (!zagroda) return null;
+    if (zagroda.wolne <= 0) return { ludnoscNaDobe: 0, ogranicza: "zagroda pełna", wolne: zagroda.wolne };
+    const wykonalne = Object.entries(sklad).filter(([id, ile]) => ile > 0 && (wioska.budynki[BUDYNEK_JEDNOSTKI[id]] || 0) > 0);
+    if (!wykonalne.length) return { ludnoscNaDobe: 0, ogranicza: "brak budynku rekrutacji", wolne: zagroda.wolne };
+    const czas2 = {};
+    const koszt = { wood: 0, stone: 0, iron: 0 };
+    let ludnosc3 = 0;
+    for (const [id, ile] of wykonalne) {
+      const budynek = BUDYNEK_JEDNOSTKI[id];
+      czas2[budynek] = (czas2[budynek] || 0) + ile * czasRekrutacji(id, wioska.budynki[budynek], s);
+      for (const surowiec of Object.keys(koszt)) koszt[surowiec] += ile * KOSZTY[id][surowiec];
+      ludnosc3 += ile * s.jednostki[id].pop;
+    }
+    const limity = [
+      ...Object.entries(czas2).map(([budynek, sekundy]) => [DOBA_S / sekundy, NAZWY_BUDYNKOW[budynek]]),
+      ...Object.entries(koszt).map(([surowiec, ile]) => [
+        produkcjaKopalni(wioska.budynki[surowiec] || 0, s) * 24 * (udzial / 100) / ile,
+        NAZWY_SUROWCOW[surowiec]
+      ]),
+      [zagroda.wolne / (ludnosc3 * dni2), "zagroda"]
+    ];
+    const [zestawow, ogranicza] = limity.reduce((a, b) => b[0] < a[0] ? b : a);
+    return { ludnoscNaDobe: Math.round(zestawow * ludnosc3), ogranicza, wolne: zagroda.wolne };
+  }
+  function czytajSklad(tekst) {
+    return Object.fromEntries(String(tekst).split(",").map((p) => p.trim().split("=")).filter(([id, ile]) => BUDYNEK_JEDNOSTKI[id] && Number(ile) > 0).map(([id, ile]) => [id, Number(ile)]));
+  }
+
+  // src/rdzen/zrodla.js
+  var DOBA2 = 864e5;
+  var WSZYSTKIE = Object.keys(JEDNOSTKI);
+  var ok = (w, reszta = {}) => ({ s: "ok", w, ...reszta });
+  var brak = (p) => ({ s: "brak", w: null, p });
+  var wartosc = (w, powod, reszta) => w === null || w === void 0 ? brak(powod) : ok(w, reszta);
+  function zbudujKontekst({ model, obstawy: obstawy2, dane: dane2, ustawienia, stale = null, przejecia: przejecia3 = [], teraz: teraz2 = Date.now() }) {
+    const wiosek = /* @__PURE__ */ new Map();
+    for (const w of model.wioski) wiosek.set(w.idGracza, [...wiosek.get(w.idGracza) || [], w]);
+    const aktywnosc2 = new Map(obstawy2.aktywnosc.map((a) => [a.id, a]));
+    const rankingi = /* @__PURE__ */ new Map();
+    const migawki = /* @__PURE__ */ new Map();
+    const zdobyte = /* @__PURE__ */ new Map();
+    for (const p of przejecia3) zdobyte.set(p.idWioski, Math.max(zdobyte.get(p.idWioski) || 0, p.czas));
+    const ruchy2 = ruchyCzlonow(dane2.puls, ustawienia, null, teraz2);
+    return {
+      teraz: teraz2,
+      stale,
+      dane: dane2,
+      ustawienia,
+      gracze: model.gracze.map((g) => ({ ...g, wioskiLista: wiosek.get(g.id) || [], aktywnosc: aktywnosc2.get(g.id) || null })),
+      ruchy: ruchy2,
+      zdobyte,
+      rankingWiersz(id, okres) {
+        if (!rankingi.has(okres)) rankingi.set(okres, new Map(rankingCzlonow(dane2.puls, ustawienia, String(okres), teraz2).map((w) => [w.id, w])));
+        return rankingi.get(okres).get(id) || null;
+      },
+      migawkaObecna(tag) {
+        if (!migawki.has(tag)) migawki.set(tag, dane2.czlony[tag] ? migawkaCzlonu(dane2.czlony[tag]) : null);
+        return migawki.get(tag);
+      }
+    };
+  }
+  function okresSkanow(g, k, okres) {
+    const lista = k.dane.historia?.[g.czlon];
+    const nowa = k.migawkaObecna(g.czlon);
+    if (!nowa || !lista?.length) return null;
+    const baza2 = migawkaBazowa(lista, String(okres), k.teraz) || lista[0];
+    if (baza2.data >= nowa.data || !baza2.gracze[g.id] || !nowa.gracze[g.id]) return null;
+    return { stary: baza2.gracze[g.id], nowy: nowa.gracze[g.id], dni: (new Date(nowa.data) - new Date(baza2.data)) / DOBA2 };
+  }
+  function roznicaWojska(g, k, okres, jednostki) {
+    const o = okresSkanow(g, k, okres);
+    if (!o) return brak("potrzebne dwa skany z różnych dni");
+    const stare = ludnosc2(o.stary.wojsko, jednostki);
+    const nowe = ludnosc2(o.nowy.wojsko, jednostki);
+    return stare === null || nowe === null ? brak("brak wojska w jednym ze skanów") : ok(nowe - stare);
+  }
+  function produkcja(g, k, okres, jednostki) {
+    const o = okresSkanow(g, k, okres);
+    if (!o) return brak("potrzebne dwa skany z różnych dni");
+    if (o.dni < 0.9) return brak("skany z odstępem krótszym niż doba");
+    const stare = ludnosc2(o.stary.wojsko, jednostki);
+    const nowe = ludnosc2(o.nowy.wojsko, jednostki);
+    if (stare === null || nowe === null) return brak("brak wojska w jednym ze skanów");
+    const walka = k.rankingWiersz(g.id, okres)?.walka ?? null;
+    const stracilWioske = o.nowy.wioski !== null && o.stary.wioski !== null && o.nowy.wioski < o.stary.wioski;
+    if (nowe < stare) return brak(`spadek wojska o ${stare - nowe} ludności${walka ? `, pokonanych w okresie ${walka}` : ""}: straty zasłaniają rekrutację`);
+    const naDobe = Math.round((nowe - stare) / o.dni);
+    if (walka === 0 && !stracilWioske) return ok(naDobe, { pewnosc: "wysoka", p: `${Math.round(o.dni)} dni, bez walki` });
+    return ok(naDobe, { pewnosc: "dolna", p: `co najmniej, ${walka === null ? "walka nieznana" : "walka lub straty"} w okresie` });
+  }
+  function zPulsu(pole2, g, k, okres) {
+    const w = k.rankingWiersz(g.id, okres);
+    if (!w) return brak("brak gracza w dziennych migawkach");
+    return wartosc(w[pole2], "potrzebne dwie dzienne migawki");
+  }
+  function ciaglosc(g, k, okres) {
+    const dni2 = [];
+    const migawki = (k.dane.puls?.migawki || []).slice(-(okres + 1));
+    const stan = (m) => m.czlony[g.czlon]?.[g.id] || Object.values(m.czlony).map((c) => c[g.id]).find(Boolean) || null;
+    for (let i = 1; i < migawki.length; i += 1) {
+      const a = stan(migawki[i - 1]);
+      const b = stan(migawki[i]);
+      if (a && b) dni2.push(a.some((v, j) => v !== b[j]));
+    }
+    return dni2;
+  }
+  var MIN_DNI_CIAGLOSCI = 7;
+  function glownaWioska(g) {
+    return g.wioskiLista.filter((w) => w.budynki).sort((a, b) => b.punkty - a.punkty)[0] || null;
+  }
+  function zajetaZagroda(g, k) {
+    if (!k.stale) return brak("brak danych świata");
+    const stany = g.wioskiLista.map((w) => zagrodaWioski(w, k.stale));
+    if (!stany.length || stany.includes(null)) return brak("brak skanu budynków i wojska części wiosek");
+    const naWojsko = stany.reduce((s, z) => s + z.naWojsko, 0);
+    const wolne = stany.reduce((s, z) => s + Math.max(0, z.wolne), 0);
+    return naWojsko > 0 ? ok(Math.round((naWojsko - wolne) / naWojsko * 100)) : brak("brak miejsca na wojsko");
+  }
+  var OBSTAWY = { wysyła: true, "w drodze": true, ignoruje: false };
+  var POLA = {
+    "dostep.pelny": { nazwa: "Pełny dostęp do danych", czytaj: (g) => wartosc(g.kryteria.dostep, g.braki.join(", ") || "brak skanu") },
+    "wioski.liczba": { nazwa: "Liczba wiosek", czytaj: (g) => wartosc(g.wioski, "brak wiosek w skanie") },
+    "wioski.delta": { nazwa: "Przyrost wiosek", okres: true, czytaj: (g, k, o) => zPulsu("wioski", g, k, o) },
+    "punkty.suma": { nazwa: "Punkty", czytaj: (g) => wartosc(g.punkty, "brak wiosek w skanie") },
+    "punkty.delta": { nazwa: "Przyrost punktów", okres: true, czytaj: (g, k, o) => zPulsu("punkty", g, k, o) },
+    "wojsko.ludnosc": { nazwa: "Wojsko (ludność)", czytaj: (g) => wartosc(wojskoGracza(g, WSZYSTKIE), "brak skanu wojska") },
+    "wojsko.deff": { nazwa: "Deff (ludność)", czytaj: (g) => wartosc(wojskoGracza(g, JEDNOSTKI_DEFF), "brak skanu wojska") },
+    "wojsko.off": { nazwa: "OFF (ludność)", czytaj: (g) => wartosc(wojskoGracza(g, JEDNOSTKI_OFF), "brak skanu wojska") },
+    "wojsko.delta": { nazwa: "Zmiana wojska (ludność)", okres: true, czytaj: (g, k, o) => roznicaWojska(g, k, o, WSZYSTKIE) },
+    "produkcja.dzienna": { nazwa: "Produkcja wojska (ludność na dobę)", okres: true, czytaj: (g, k, o) => produkcja(g, k, o, WSZYSTKIE) },
+    "produkcja.deff": { nazwa: "Produkcja deffu (ludność na dobę)", okres: true, czytaj: (g, k, o) => produkcja(g, k, o, JEDNOSTKI_DEFF) },
+    "produkcja.off": { nazwa: "Produkcja OFF (ludność na dobę)", okres: true, czytaj: (g, k, o) => produkcja(g, k, o, JEDNOSTKI_OFF) },
+    "zagroda.zajete": { nazwa: "Zagrody zajęte wojskiem (%)", czytaj: (g, k) => zajetaZagroda(g, k) },
+    "eko.min": {
+      nazwa: "Najsłabsza kopalnia głównej wioski",
+      czytaj: (g) => {
+        const glowna = glownaWioska(g);
+        return glowna ? ok(Math.min(glowna.budynki.wood || 0, glowna.budynki.stone || 0, glowna.budynki.iron || 0)) : brak("brak skanu budynków");
+      }
+    },
+    "obstawy.aktywny": { nazwa: "Obstawia", czytaj: (g) => wartosc(OBSTAWY[g.aktywnosc?.status], g.aktywnosc?.status === "front" ? "gracz na froncie" : "dane obstaw niepełne") },
+    "obstawy.paczki": { nazwa: "Paczki na obstawach", czytaj: (g) => wartosc(g.aktywnosc?.paczki, "brak danych obstaw") },
+    "obstawy.udzial": { nazwa: "Udział deffu na obstawach (%)", czytaj: (g) => wartosc(g.aktywnosc?.udzial, "brak danych obstaw") },
+    "kiszenie.procent": {
+      nazwa: "Deff stojący w domu poza frontem (%)",
+      czytaj: (g, k) => {
+        const dane2 = kiszenieGracza(g, k);
+        if (dane2.s) return dane2;
+        return dane2.razem > 0 ? ok(Math.round(dane2.poza / dane2.razem * 100)) : brak("gracz nie ma deffu");
+      }
+    },
+    "kiszenie.paczki": {
+      nazwa: "Paczki deffu w domu poza frontem",
+      czytaj: (g, k) => {
+        const dane2 = kiszenieGracza(g, k);
+        return dane2.s ? dane2 : ok(Math.round(dane2.poza * 10) / 10);
+      }
+    },
+    "kiszenie.brak": { nazwa: "Nie kisi deffu", czytaj: (g) => wartosc(g.kryteria.deff, "brak wojska albo wiosek wroga") },
+    "walka.delta": { nazwa: "Nowi pokonani (RA + RO + RW)", okres: true, czytaj: (g, k, o) => zPulsu("walka", g, k, o) },
+    "ra.delta": { nazwa: "Nowi pokonani w ataku", okres: true, czytaj: (g, k, o) => zPulsu("ra", g, k, o) },
+    "ro.delta": { nazwa: "Nowi pokonani w obronie", okres: true, czytaj: (g, k, o) => zPulsu("ro", g, k, o) },
+    "rw.delta": { nazwa: "Nowi pokonani we wsparciu", okres: true, czytaj: (g, k, o) => zPulsu("rw", g, k, o) },
+    "aktywnosc.procentDni": {
+      nazwa: "Dni z aktywnością (%)",
+      okres: true,
+      czytaj: (g, k, o) => {
+        const dni2 = ciaglosc(g, k, o);
+        if (dni2.length < MIN_DNI_CIAGLOSCI) return brak(`dziennych migawek ${dni2.length}, potrzeba ${MIN_DNI_CIAGLOSCI}`);
+        return ok(Math.round(dni2.filter(Boolean).length / dni2.length * 100));
+      }
+    },
+    "aktywnosc.przerwa": {
+      nazwa: "Najdłuższa przerwa (dni)",
+      okres: true,
+      czytaj: (g, k, o) => {
+        const dni2 = ciaglosc(g, k, o);
+        if (dni2.length < MIN_DNI_CIAGLOSCI) return brak(`dziennych migawek ${dni2.length}, potrzeba ${MIN_DNI_CIAGLOSCI}`);
+        let najdluzsza = 0;
+        let obecna = 0;
+        for (const aktywny of dni2) {
+          obecna = aktywny ? 0 : obecna + 1;
+          najdluzsza = Math.max(najdluzsza, obecna);
+        }
+        return ok(najdluzsza);
+      }
+    },
+    "wiek.wCzlonach": {
+      nazwa: "Dni od dołączenia",
+      czytaj: (g, k) => {
+        const ruch = k.ruchy.find((r) => r.id === g.id && r.rodzaj === "dołączył");
+        return ruch ? ok(Math.floor((k.teraz - new Date(ruch.doDaty).getTime()) / DOBA2)) : brak("dołączył przed pierwszą migawką");
+      }
+    },
+    "szlachta.potencjal": {
+      nazwa: "Ma Pałac",
+      czytaj: (g) => {
+        const zBudynkami = g.wioskiLista.filter((w) => w.budynki);
+        return zBudynkami.length ? ok(zBudynkami.some((w) => (w.budynki.snob || 0) > 0)) : brak("brak skanu budynków");
+      }
+    },
+    "dziennik.saldo": {
+      nazwa: "Saldo dziennika",
+      czytaj: (g, k) => ok(wpisyGracza(k.dane, g.id).reduce((s, w) => s + (w.punkty || 0), 0))
+    }
+  };
+  function kiszenieGracza(g, k) {
+    const znane = g.wioskiLista.filter((w) => w.paczkiWDomu !== null && w.bezpieczna !== null);
+    if (!znane.length) return brak("brak skanu obrony albo wiosek wroga");
+    const paczka = k.ustawienia.paczka;
+    return {
+      poza: znane.filter((w) => w.bezpieczna).reduce((s, w) => s + w.paczkiWDomu, 0),
+      razem: g.wioskiLista.reduce((s, w) => s + liczPaczki(w.wlasne, paczka), 0)
+    };
+  }
+  function wojskoGracza(g, jednostki) {
+    if (!g.wioskiLista.length || g.wioskiLista.some((w) => !w.wlasne)) return null;
+    return g.wioskiLista.reduce((s, w) => s + ludnosc2(w.wlasne, jednostki), 0);
+  }
+  function czytajPole(pole2, g, k, okres) {
+    const definicja = POLA[pole2];
+    return definicja ? definicja.czytaj(g, k, Number(okres) || 7) : brak(`nieznane pole ${pole2}`);
+  }
+  function wioskiDoNormy(g, k, wiekWioskiMin) {
+    const granica = k.teraz - wiekWioskiMin * DOBA2;
+    const swieze = g.wioskiLista.filter((w) => (k.zdobyte.get(String(w.id)) || 0) > granica);
+    const brane = g.wioskiLista.filter((w) => !swieze.includes(w) && w.budynki && w.wlasne);
+    return { brane, swieze: swieze.length, bez: g.wioskiLista.length - swieze.length - brane.length };
+  }
+  var opisNormy = ({ brane, swieze, bez }, reszta = "") => [
+    `z ${brane.length} wiosek`,
+    reszta,
+    swieze ? `pominięte świeżo przejęte: ${swieze}` : "",
+    bez ? `bez skanu: ${bez}` : ""
+  ].filter(Boolean).join(", ");
+  var NORMY = {
+    produkcja: {
+      nazwa: "Produkcja wojska, którą wioski mogą utrzymać (ludność na dobę)",
+      czytaj(g, k, { udzial, wiekWioskiMin, skladOff, okres }) {
+        if (!k.stale) return brak("brak danych świata");
+        const wioski3 = wioskiDoNormy(g, k, wiekWioskiMin);
+        if (wioski3.bez) return brak(`brak skanu budynków albo wojska w ${wioski3.bez} wioskach`);
+        if (!wioski3.brane.length) return brak("same świeżo przejęte wioski");
+        const off = czytajSklad(skladOff);
+        const wyniki = wioski3.brane.map((w) => maksProdukcji(w, w.typ === "off" ? off : k.ustawienia.paczka, k.stale, udzial, okres));
+        const ograniczenia = {};
+        for (const r of wyniki) ograniczenia[r.ogranicza] = (ograniczenia[r.ogranicza] || 0) + r.ludnoscNaDobe + 1;
+        const glowne = Object.entries(ograniczenia).sort((a, b) => b[1] - a[1])[0][0];
+        return ok(wyniki.reduce((s, r) => s + r.ludnoscNaDobe, 0), { p: opisNormy(wioski3, `ogranicza: ${glowne}`) });
+      }
+    },
+    wojsko: {
+      nazwa: "Wojsko, które mieści się w zagrodach (ludność)",
+      czytaj(g, k, { wiekWioskiMin }) {
+        if (!k.stale) return brak("brak danych świata");
+        const wioski3 = wioskiDoNormy(g, k, wiekWioskiMin);
+        if (wioski3.bez || !wioski3.brane.length) return brak("brak skanu budynków albo wojska części wiosek");
+        const miejsce = wioski3.brane.reduce((s, w) => s + Math.max(0, zagrodaWioski(w, k.stale).naWojsko), 0);
+        return ok(miejsce, { p: opisNormy(wioski3) });
+      }
+    }
+  };
+
+  // src/rdzen/selekcja.js
+  var WYNIKI = { czerwony: "nie przechodzi", zolty: "do rozmowy", termin: "ma czas do terminu", szary: "brak danych", zielony: "spełnia" };
+  var STANY = { spelnia: "spełnia", brakuje: "brakuje", termin: "ma czas", dane: "brak danych", wstrzymane: "wstrzymane", pominiete: "pominięte" };
+  var KARTKI_DOMYSLNE = { doRozmowy: 1, nieSpelnia: 2 };
+  var RODZAJE_WIOSEK = { dowolna: "dowolna", off: "OFF", deff: "DEFF", mix: "MIX", front: "na froncie", zaplecze: "na zapleczu" };
+  var TRYBY_ILOSCI = { sztuk: "co najmniej tyle wiosek", procent: "co najmniej tyle % wiosek", kazda: "każda taka wioska" };
+  var JEDNOSTKI_WYMAGAN = ["spear", "sword", "axe", "spy", "light", "heavy", "ram", "catapult", "snob"];
+  var BUDYNKI_WYMAGAN = ["wood", "stone", "iron", "farm", "storage", "wall", "main", "barracks", "stable", "garage", "smith", "snob"];
+  var DOBA3 = 864e5;
+  var GODZINA2 = 36e5;
+  var PELNA_ZAGRODA = 95;
+  var SKLAD_OFF = "axe=700,light=75,ram=5";
+  var WIEK_WIOSKI = 5;
+  var STATUSY_NARUSZENIA = ["nieaktywny 2 dni", "nieaktywny tydzień", "zablokowany"];
+  var liczba3 = (v) => v.toLocaleString("pl-PL");
+  var spelnia = (ma, wymog) => ({ ok: true, ma, wymog });
+  var nie = (ma, wymog, reszta = {}) => ({ ok: false, ma, wymog, ...reszta });
+  var nieWiadomo = (p, wymog) => ({ ok: null, p, wymog });
+  var pominiete = (p, wymog) => ({ pominiete: true, p, wymog });
+  var sformatuj = (lista, nazwy) => Object.entries(lista || {}).filter(([, ile]) => ile > 0).map(([id, ile]) => `${nazwy[id] || id} ${ile}`).join(", ");
+  var nazwaBudynku = (id) => BUDYNKI[id] || id;
+  function pasujeRodzaj(wioska, rodzaj) {
+    if (rodzaj === "front") return wioska.bezpieczna === null ? null : wioska.bezpieczna === false;
+    if (rodzaj === "zaplecze") return wioska.bezpieczna;
+    if (rodzaj === "dowolna" || !rodzaj) return true;
+    return wioska.wlasne ? wioska.typ === rodzaj : null;
+  }
+  function brakiWioski(wioska, w) {
+    const braki = [];
+    let nieznane = false;
+    for (const [id, ile] of Object.entries(w.budynki || {})) {
+      if (!(ile > 0)) continue;
+      if (!wioska.budynki) nieznane = true;
+      else if ((wioska.budynki[id] || 0) < ile) braki.push(`${nazwaBudynku(id)} ${wioska.budynki[id] || 0}/${ile}`);
+    }
+    for (const [id, ile] of Object.entries(w.jednostki || {})) {
+      if (!(ile > 0)) continue;
+      if (!wioska.wlasne) nieznane = true;
+      else if ((wioska.wlasne[id] || 0) < ile) braki.push(`${JEDNOSTKI[id] || id} ${wioska.wlasne[id] || 0}/${ile}`);
+    }
+    return { braki, nieznane };
+  }
+  function potrzebaWiosek(w, ile) {
+    if (w.tryb === "kazda") return ile;
+    if (w.tryb === "procent") return Math.ceil((w.ile || 0) * ile / 100);
+    return w.ile || 0;
+  }
+  function opisWarunku(w) {
+    const rodzaj = RODZAJE_WIOSEK[w.rodzajWioski] && w.rodzajWioski !== "dowolna" ? ` ${RODZAJE_WIOSEK[w.rodzajWioski]}` : "";
+    const punkty = [w.odPunktow > 0 ? `od ${liczba3(w.odPunktow)} pkt` : "", w.doPunktow > 0 ? `do ${liczba3(w.doPunktow)} pkt` : ""].filter(Boolean).join(" ");
+    const ile = { kazda: `Każda wioska${rodzaj}`, procent: `${w.ile || 0}% wiosek${rodzaj}` }[w.tryb] || `${w.ile || 0} ${w.ile === 1 ? "wioska" : "wiosek"}${rodzaj}`;
+    const warunki = [sformatuj(w.budynki, Object.fromEntries(BUDYNKI_WYMAGAN.map((b) => [b, nazwaBudynku(b)]))), sformatuj(w.jednostki, JEDNOSTKI)].filter(Boolean).join(", ");
+    return `${ile}${punkty ? ` ${punkty}` : ""}: ${warunki || "nic nie wpisano"}`;
+  }
+  function sprawdzWarunek(g, k, w) {
+    const wymog = opisWarunku(w);
+    if (!sformatuj(w.budynki, {}) && !sformatuj(w.jednostki, {})) return pominiete("nic nie wpisano", wymog);
+    const granica = k.teraz - WIEK_WIOSKI * DOBA3;
+    const dojrzale = w.tryb === "sztuk" ? g.wioskiLista : g.wioskiLista.filter((v) => (k.zdobyte.get(String(v.id)) || 0) <= granica);
+    const wZakresie = dojrzale.filter((v) => v.punkty >= (w.odPunktow || 0) && (!(w.doPunktow > 0) || v.punkty <= w.doPunktow));
+    const pasujace = wZakresie.filter((v) => pasujeRodzaj(v, w.rodzajWioski));
+    const nieznaneRodzaje = wZakresie.filter((v) => pasujeRodzaj(v, w.rodzajWioski) === null).length;
+    const oceny = pasujace.map((v) => ({ v, ...brakiWioski(v, w) }));
+    const dobre = oceny.filter((o) => !o.braki.length && !o.nieznane).length;
+    const nieznane = oceny.filter((o) => !o.braki.length && o.nieznane).length + nieznaneRodzaje;
+    const potrzeba = potrzebaWiosek(w, pasujace.length);
+    const ma = `${dobre}/${potrzeba}`;
+    if (dobre >= potrzeba) return spelnia(ma, wymog);
+    if (dobre + nieznane >= potrzeba) return nieWiadomo("brak skanu wojska albo budynków części wiosek", wymog);
+    const najblizsza = oceny.filter((o) => o.braki.length).sort((a, b) => a.braki.length - b.braki.length || b.v.punkty - a.v.punkty)[0];
+    return nie(najblizsza ? `${ma}, najbliżej ${najblizsza.v.koord}: ${najblizsza.braki.slice(0, 3).join(", ")}` : ma, wymog);
+  }
+  function sprawdzWojsko(g, w) {
+    const wymog = `Razem na koncie: ${sformatuj(w.jednostki, JEDNOSTKI) || "nic nie wpisano"}`;
+    const wpisane = Object.entries(w.jednostki || {}).filter(([, ile]) => ile > 0);
+    if (!wpisane.length) return pominiete("nic nie wpisano", wymog);
+    if (!g.wioskiLista.length || g.wioskiLista.some((v) => !v.wlasne)) return nieWiadomo("brak skanu wojska części wiosek", wymog);
+    const stan = wpisane.map(([j, ile]) => [j, g.wioskiLista.reduce((suma3, v) => suma3 + (v.wlasne[j] || 0), 0), ile]);
+    const tekst = stan.map(([j, ma, ile]) => `${JEDNOSTKI[j]} ${liczba3(ma)}/${liczba3(ile)}`).join(", ");
+    return stan.every(([, ma, ile]) => ma >= ile) ? spelnia(tekst, wymog) : nie(tekst, wymog);
+  }
+  var RODZAJE_WYMAGAN = {
+    wioski: {
+      nazwa: "Liczba wiosek",
+      opis: "Ile wiosek ma mieć gracz. Liczba pochodzi z publicznych plików gry, więc działa też bez skanu. Przy mrożeniu grubasów wymaganie jest wstrzymane, chyba że gracz ma zezwolenie.",
+      nowe: { ile: 3, twardy: true },
+      pola: [{ klucz: "ile", etykieta: "Wiosek", typ: "liczba" }],
+      opisz: (w) => `Wioski co najmniej ${w.ile || 0}`,
+      sprawdz(g, k, w) {
+        const wymog = this.opisz(w);
+        const ma = k.wioskiGracza(g);
+        if (ma === null) return nieWiadomo("brak gracza w danych", wymog);
+        return ma >= (w.ile || 0) ? spelnia(String(ma), wymog) : nie(`${ma}/${w.ile}`, wymog);
+      }
+    },
+    warunek: {
+      nazwa: "Wioski z warunkiem",
+      opis: "Sprawdza wioski po kolei: budynki i wojsko razem z wysłanym. Tu ustawisz eko w jednej wiosce, pełnego OFF-a albo DEFF-a w jednej bazie, mur na froncie, a także wymagania zależne od punktów wioski. OFF, DEFF i MIX panel czyta z wojska wioski, a front z odległości od wroga z zakładki Dane. Przy „każda” i procentach pomija wioski przejęte w ostatnich 5 dniach. Puste pole to brak wymogu.",
+      nowe: { tryb: "sztuk", ile: 1, rodzajWioski: "dowolna", twardy: true, budynki: {}, jednostki: {} },
+      zeSkanu: true,
+      pola: [
+        { klucz: "tryb", etykieta: "Ile", typ: "wybor", opcje: TRYBY_ILOSCI },
+        { klucz: "ile", etykieta: "Liczba", typ: "liczba", gdy: (w) => w.tryb !== "kazda" },
+        { klucz: "rodzajWioski", etykieta: "Jaka wioska", typ: "wybor", opcje: RODZAJE_WIOSEK },
+        { klucz: "odPunktow", etykieta: "Od pkt", typ: "liczba" },
+        { klucz: "doPunktow", etykieta: "Do pkt", typ: "liczba" },
+        { klucz: "budynki", typ: "budynki" },
+        { klucz: "jednostki", typ: "jednostki" }
+      ],
+      opisz: opisWarunku,
+      sprawdz: (g, k, w) => sprawdzWarunek(g, k, w)
+    },
+    wojsko: {
+      nazwa: "Wojsko razem na koncie",
+      opis: "Suma ze wszystkich wiosek gracza, także wysłane. Suma nie mówi, czy gracz ma pełnego OFF-a: do tego służą Wioski z warunkiem.",
+      nowe: { twardy: false, jednostki: {} },
+      zeSkanu: true,
+      pola: [{ klucz: "jednostki", typ: "jednostki" }],
+      opisz: (w) => `Razem na koncie: ${sformatuj(w.jednostki, JEDNOSTKI) || "nic nie wpisano"}`,
+      sprawdz: (g, _, w) => sprawdzWojsko(g, w)
+    },
+    punkty: {
+      nazwa: "Punkty konta",
+      opis: "Suma punktów wszystkich wiosek gracza.",
+      nowe: { twardy: false },
+      zeSkanu: true,
+      pola: [{ klucz: "ile", etykieta: "Punktów", typ: "liczba" }],
+      opisz: (w) => `Punkty: ${liczba3(w.ile || 0)}`,
+      sprawdz(g, _, w) {
+        const wymog = this.opisz(w);
+        if (g.punkty === null) return nieWiadomo("brak wiosek w skanie", wymog);
+        return g.punkty >= (w.ile || 0) ? spelnia(liczba3(g.punkty), wymog) : nie(`${liczba3(g.punkty)}/${liczba3(w.ile)}`, wymog);
+      }
+    },
+    przyrost: {
+      nazwa: "Dzienny przyrost wojska",
+      opis: "Różnica wojska między skanami na dobę, także z wojskiem wysłanym i w drodze, wobec tego, co mogą wyprodukować jego wioski: najmniej z czasu rekrutacji, surowców i wolnej zagrody, więc pełna zagroda daje normę 0. Spadek wojska albo walka w okresie to brak danych, nie zarzut. Pomija nowych graczy.",
+      nowe: { dni: 7, procent: 50, surowce: 40, twardy: false },
+      bezTerminu: true,
+      pomijaNowych: true,
+      pola: [
+        { klucz: "dni", etykieta: "Przez dni", typ: "liczba" },
+        { klucz: "procent", etykieta: "% możliwości", typ: "liczba" },
+        { klucz: "surowce", etykieta: "% surowców na wojsko", typ: "liczba" }
+      ],
+      opisz: (w) => `Przyrost: ${w.procent}% możliwości wiosek przez ${w.dni} dni`,
+      sprawdz(g, k, w) {
+        const wymog = this.opisz(w);
+        const fakt2 = czytajPole("produkcja.dzienna", g, k, w.dni);
+        if (fakt2.s !== "ok") return nieWiadomo(fakt2.p, wymog);
+        const norma = NORMY.produkcja.czytaj(g, k, { udzial: w.surowce, wiekWioskiMin: WIEK_WIOSKI, skladOff: SKLAD_OFF, okres: w.dni });
+        if (norma.s !== "ok") return nieWiadomo(norma.p, wymog);
+        const prog = Math.round(norma.w * w.procent / 100);
+        const ma = `${liczba3(fakt2.w)}/${liczba3(prog)} lud. na dobę`;
+        if (fakt2.w >= prog) return spelnia(ma, wymog);
+        if (fakt2.pewnosc === "dolna") return nieWiadomo(`${fakt2.p}, więc wynik poniżej normy nic nie dowodzi`, wymog);
+        return nie(`${ma} (${norma.p})`, wymog);
+      }
+    },
+    aktywnosc: {
+      nazwa: "Aktywność",
+      opis: "Czyta kropkę statusu z listy członków w grze: żółta to nieaktywny od 2 dni, czerwona od tygodnia. Panel odświeża ją co godzinę przy otwarciu. Stary odczyt nie karze, tylko daje brak danych. Status innych członów przychodzi w pliku JSON od ich radnych.",
+      nowe: { godzin: 6, twardy: true },
+      bezTerminu: true,
+      pola: [{ klucz: "godzin", etykieta: "Odczyt nie starszy niż (h)", typ: "liczba" }],
+      opisz: () => "Bez żółtej i czerwonej kropki w grze",
+      sprawdz(g, k, w) {
+        const wymog = this.opisz(w);
+        const wpis = k.dane.statusy?.[g.id];
+        if (!wpis) return nieWiadomo("brak odczytu listy członków", wymog);
+        const wiek = Math.round((k.teraz - new Date(wpis.data).getTime()) / GODZINA2);
+        if (wiek > w.godzin) return nieWiadomo(`status sprzed ${wiek} h, potrzebny świeży odczyt z tego członu`, wymog);
+        return STATUSY_NARUSZENIA.includes(wpis.status) ? nie(`status w grze: ${wpis.status}`, wymog) : spelnia("aktywny", wymog);
+      }
+    },
+    dostep: {
+      nazwa: "Udostępnianie",
+      opis: "Ze skanu członu: gra pokazuje gracza na liście, ale nie pozwala otworzyć jego wojska, obrony albo budynków. Działa tylko po skanie tego członu.",
+      nowe: { twardy: true },
+      bezTerminu: true,
+      pola: [],
+      opisz: () => "Udostępnia wojsko, obronę i budynki",
+      sprawdz(g) {
+        const wymog = this.opisz();
+        if (g.kryteria.dostep === null) return nieWiadomo("brak skanu członu", wymog);
+        return g.kryteria.dostep ? spelnia("udostępnia", wymog) : nie(`nie udostępnia: ${g.braki.join(", ")}`, wymog);
+      }
+    },
+    obstawy: {
+      nazwa: "Obstawy",
+      opis: "Sprawdza wioski z planu obstaw w członie gracza, bo wsparcie działa tylko wewnątrz plemienia. Zaliczone, gdy coś stoi albo idzie. Pomija graczy na froncie, w 3-dniowej blokadzie wsparcia i człony bez celów. Wymaga skanu obstaw wszystkich wiosek członu.",
+      nowe: { paczek: 1, twardy: false },
+      bezTerminu: true,
+      pola: [{ klucz: "paczek", etykieta: "Ma w domu paczek", typ: "liczba" }],
+      opisz: (w) => `Wysyła na obstawy, gdy ma w domu co najmniej ${w.paczek} paczek`,
+      sprawdz(g, k, w) {
+        const wymog = this.opisz(w);
+        const a = g.aktywnosc;
+        if (blokadaCelu(k.dane, k.ruchy, { nick: g.nick, idGracza: g.id }, k.ustawienia.blokadaDni, k.teraz)) return pominiete("blokada wsparcia po dołączeniu", wymog);
+        if (a?.status === "bez celów") return pominiete("w jego członie nie ma celów obstaw", wymog);
+        if (a?.status === "front") return pominiete("jego wioski są na froncie", wymog);
+        if (a?.status === "wysyła" || a?.status === "w drodze") return spelnia(a.status, wymog);
+        if (a?.status !== "ignoruje") return nieWiadomo("niepełne dane obstaw jego członu", wymog);
+        return a.wDomu >= w.paczek ? nie(`0 paczek na obstawach, w domu ${liczba3(a.wDomu)}`, wymog) : spelnia(`w domu ${liczba3(a.wDomu)} paczek`, wymog);
+      }
+    },
+    kiszenie: {
+      nazwa: "Kiszenie deffu",
+      opis: "Liczy deff stojący w wioskach dalej od wroga niż granica frontu z zakładki Dane, w stosunku do całego deffu gracza. Wysłane wsparcie się nie liczy. Liczba w domu może zawierać obce wsparcie, więc to sygnał do sprawdzenia, a nie dowód.",
+      nowe: { procent: 50, paczek: 2, twardy: false },
+      bezTerminu: true,
+      pola: [
+        { klucz: "procent", etykieta: "Najwyżej % deffu", typ: "liczba" },
+        { klucz: "paczek", etykieta: "Najwyżej paczek", typ: "liczba" }
+      ],
+      opisz: (w) => `Poza frontem w domu najwyżej ${w.procent}% deffu albo ${w.paczek} paczki`,
+      sprawdz(g, k, w) {
+        const wymog = this.opisz(w);
+        const udzial = czytajPole("kiszenie.procent", g, k);
+        if (udzial.s !== "ok") return nieWiadomo(udzial.p, wymog);
+        const paczki2 = czytajPole("kiszenie.paczki", g, k);
+        if (paczki2.s !== "ok") return nieWiadomo(paczki2.p, wymog);
+        const ma = `${liczba3(paczki2.w)} p. (${udzial.w}% deffu)`;
+        return udzial.w <= w.procent || paczki2.w <= w.paczek ? spelnia(ma, wymog) : nie(`poza frontem w domu ${ma}, do sprawdzenia`, wymog);
+      }
+    },
+    rozwoj: {
+      nazwa: "Rozwój",
+      opis: "Z dziennych migawek publicznych plików: punkty, wioski, pokonani w ataku, obronie i wsparciu. Pomija graczy z pełnymi zagrodami i nowych.",
+      nowe: { dni: 2, twardy: false },
+      bezTerminu: true,
+      pomijaNowych: true,
+      pola: [{ klucz: "dni", etykieta: "Bez ruchu najwyżej dni", typ: "liczba" }],
+      opisz: (w) => `Punkty, wioski albo pokonani rosną co ${w.dni} dni`,
+      sprawdz(g, k, w) {
+        const wymog = this.opisz(w);
+        const zajete = czytajPole("zagroda.zajete", g, k);
+        if (zajete.s === "ok" && zajete.w >= PELNA_ZAGRODA) return pominiete("zagrody pełne", wymog);
+        const wiersz = k.rankingWiersz(g.id, w.dni);
+        if (!wiersz) return nieWiadomo("brak gracza w dziennych migawkach", wymog);
+        if (wiersz.punkty === null) return nieWiadomo("za krótka historia: potrzebne dwie dzienne migawki", wymog);
+        if ((k.teraz - new Date(wiersz.dataBazowa).getTime()) / DOBA3 < w.dni * 0.9) return nieWiadomo(`historia krótsza niż ${w.dni} dni`, wymog);
+        const ruch = wiersz.punkty > 0 || wiersz.wioski > 0 || wiersz.walka > 0;
+        return ruch ? spelnia(`punkty ${liczba3(wiersz.punkty)}`, wymog) : nie(`przez ${w.dni} dni bez przyrostu`, wymog);
+      }
+    },
+    mrozenia: {
+      nazwa: "Przestrzega mrożeń",
+      opis: "Liczy ślady z zakładki Mrożenia, których rada nie uznała za zezwolenie albo fałszywy alarm: przejęcia, wojsko OFF w drodze i nowych pokonanych w ataku.",
+      nowe: { twardy: false },
+      bezTerminu: true,
+      pola: [],
+      opisz: () => "Bez naruszeń mrożeń",
+      sprawdz(g, k) {
+        const wymog = this.opisz();
+        const wpisy = k.naruszenia(g.id);
+        return wpisy.length ? nie(`${wpisy.length}: ${wpisy[0].opis}`, wymog) : spelnia("bez śladów", wymog);
+      }
+    }
+  };
+  var numerId = 0;
+  var noweId = () => `${Date.now().toString(36)}${(numerId += 1).toString(36)}`;
+  function noweWymaganie(rodzaj) {
+    return { id: noweId(), rodzaj, ...structuredClone(RODZAJE_WYMAGAN[rodzaj].nowe) };
+  }
+  var SZABLON_STARTOWY = {
+    id: "wtorek",
+    nazwa: "Do wtorku: 3 wioski i eko",
+    termin: "2026-11-03",
+    ochronaNowych: 7,
+    wymagania: [
+      { id: "wioski", rodzaj: "wioski", ile: 3, twardy: true },
+      { id: "eko", rodzaj: "warunek", tryb: "sztuk", ile: 1, rodzajWioski: "dowolna", twardy: true, budynki: { wood: 28, stone: 28, iron: 25 }, jednostki: {} },
+      { id: "aktywnosc", rodzaj: "aktywnosc", godzin: 6, twardy: true },
+      { id: "dostep", rodzaj: "dostep", twardy: true },
+      { id: "obstawy", rodzaj: "obstawy", paczek: 1, twardy: false },
+      { id: "mrozenia", rodzaj: "mrozenia", twardy: false }
+    ]
+  };
+  function pustySzablon(nazwa) {
+    return { id: noweId(), nazwa, termin: null, ochronaNowych: 7, wymagania: [] };
+  }
+  function ustawieniaSelekcji(dane2) {
+    const zapisane = dane2.selekcja || {};
+    const szablony = zapisane.szablony?.length ? zapisane.szablony : [structuredClone(SZABLON_STARTOWY)];
+    return {
+      zmieniono: zapisane.zmieniono || null,
+      autor: zapisane.autor || null,
+      kartki: { ...KARTKI_DOMYSLNE, ...zapisane.kartki || {} },
+      szablony,
+      aktywny: szablony.some((s) => s.id === zapisane.aktywny) ? zapisane.aktywny : szablony[0].id,
+      mrozenia: zapisane.mrozenia || []
+    };
+  }
+  var szablonAktywny = (s) => s.szablony.find((x) => x.id === s.aktywny);
+  function koniecTerminu(termin, g, k, szablon) {
+    if (!termin) return null;
+    const koniec = (/* @__PURE__ */ new Date(`${termin}T23:59:59`)).getTime();
+    const ruch = k.ruchy.find((r) => r.id === g.id && r.rodzaj !== "odszedł");
+    const dolaczyl = k.dane.dolaczenia?.[g.nick] || ruch?.doDaty;
+    return dolaczyl ? Math.max(koniec, new Date(dolaczyl).getTime() + (szablon.ochronaNowych || 0) * DOBA3) : koniec;
+  }
+  function jestNowy(g, k, szablon) {
+    const ruch = k.ruchy.find((r) => r.id === g.id && r.rodzaj !== "odszedł");
+    const dolaczyl = k.dane.dolaczenia?.[g.nick] || ruch?.doDaty;
+    return Boolean(dolaczyl) && k.teraz - new Date(dolaczyl).getTime() < (szablon.ochronaNowych || 0) * DOBA3;
+  }
+  function ocenWymaganie(w, g, k, s, szablon) {
+    const rodzaj = RODZAJE_WYMAGAN[w.rodzaj];
+    const bazowy = { id: w.id, rodzaj: w.rodzaj, nazwa: rodzaj.nazwa, opisReguly: rodzaj.opis, twardy: Boolean(w.twardy) };
+    const wynik = rodzaj.pomijaNowych && jestNowy(g, k, szablon) ? pominiete(`nowy w plemieniu, ochrona ${szablon.ochronaNowych} dni`, rodzaj.opisz(w)) : rodzaj.sprawdz(g, k, w);
+    const zwroc = (stan, p = wynik.p) => ({ ...bazowy, stan, wymog: wynik.wymog, ma: wynik.ma ?? null, p: p ?? null, termin: null });
+    if (wynik.pominiete) return zwroc("pominiete");
+    if (wynik.ok === true) return zwroc("spelnia");
+    if (w.rodzaj === "wioski" && zamrozony(s.mrozenia, "grubas", g, k.teraz)) return zwroc("wstrzymane", "mrożenie grubasów, nie może przejmować wiosek");
+    if (wynik.ok === null) return zwroc("dane");
+    const termin = rodzaj.bezTerminu ? null : w.termin || szablon.termin || null;
+    const koniec = koniecTerminu(termin, g, k, szablon);
+    if (koniec !== null && k.teraz <= koniec) return { ...zwroc("termin", `do ${termin}`), termin };
+    if (rodzaj.zeSkanu && koniec !== null) {
+      const skan = k.dane.czlony[g.czlon]?.data;
+      if (skan && new Date(skan).getTime() < koniec) return zwroc("dane", "skan sprzed terminu, potrzebny nowy");
+    }
+    return zwroc("brakuje", null);
+  }
+  var PORZADEK = { czerwony: 0, zolty: 1, termin: 2, szary: 3, zielony: 4 };
+  function ocenGracza(g, k, s, szablon) {
+    const wyniki = szablon.wymagania.filter((w) => RODZAJE_WYMAGAN[w.rodzaj]).map((w) => ocenWymaganie(w, g, k, s, szablon));
+    const braki = wyniki.filter((w) => w.stan === "brakuje");
+    const czekaja = wyniki.filter((w) => w.stan === "termin");
+    const czeka = wyniki.filter((w) => w.stan === "dane");
+    const liczone = wyniki.filter((w) => w.stan !== "pominiete" && w.stan !== "wstrzymane");
+    const wpisyKartek = aktywneKartki(k.dane, g.id);
+    const kartki = wpisyKartek.length;
+    let kolor = "zielony";
+    if (braki.some((w) => w.twardy) || kartki >= s.kartki.nieSpelnia) kolor = "czerwony";
+    else if (braki.length || kartki >= s.kartki.doRozmowy) kolor = "zolty";
+    else if (czekaja.length) kolor = "termin";
+    else if (czeka.length) kolor = "szary";
+    const tekst = (w) => `${w.nazwa}: ${w.ma ?? w.wymog}`;
+    const dlaczego = [...[...braki].sort((a, b) => Number(b.twardy) - Number(a.twardy)).map(tekst), ...czekaja.map(tekst)];
+    if (kartki >= s.kartki.doRozmowy) dlaczego.push(`żółte kartki: ${kartki}`);
+    if (kolor === "szary") dlaczego.push(`czeka na dane: ${czeka.map((w) => w.nazwa).join(", ")}`);
+    return {
+      czlon: g.czlon,
+      nick: g.nick,
+      id: g.id,
+      kolor,
+      etykieta: WYNIKI[kolor],
+      dlaczego,
+      kartki,
+      wpisyKartek,
+      wyniki,
+      czeka,
+      spelnione: liczone.filter((w) => w.stan === "spelnia").length,
+      wszystkie: liczone.length,
+      naruszenia: k.naruszenia(g.id).length,
+      porzadek: PORZADEK[kolor] * 100 - braki.length
+    };
+  }
+  function ocenSelekcje(wejscie2, ustawienia = ustawieniaSelekcji(wejscie2.dane)) {
+    const baza2 = zbudujKontekst(wejscie2);
+    const wszystkie = /* @__PURE__ */ new Map();
+    const ostatnia = baza2.dane.puls?.migawki?.at(-1) || null;
+    const kontekst = {
+      ...baza2,
+      naruszenia(id) {
+        if (!wszystkie.has(id)) wszystkie.set(id, wpisyNaruszen(baza2.dane, ustawienia.mrozenia, id).filter((w) => liczySie(w.stan)));
+        return wszystkie.get(id);
+      },
+      // Publiczny plik jest świeższy niż skan i działa też dla gracza, który nic nie udostępnia.
+      wioskiGracza(g) {
+        const publiczne2 = ostatnia ? Object.values(ostatnia.czlony).map((c) => c[g.id]).find(Boolean) : null;
+        return publiczne2 ? publiczne2[1] : g.wioski;
+      }
+    };
+    const szablon = szablonAktywny(ustawienia);
+    return { ustawienia, szablon, wiersze: kontekst.gracze.map((g) => ocenGracza(g, kontekst, ustawienia, szablon)) };
+  }
+  function podsumowanieWymagan(wiersze, szablon) {
+    return szablon.wymagania.filter((w) => RODZAJE_WYMAGAN[w.rodzaj]).map((w) => {
+      const wyniki = wiersze.flatMap((g) => g.wyniki.filter((r) => r.id === w.id));
+      const ile = (stan) => wyniki.filter((r) => r.stan === stan).length;
+      return { id: w.id, opis: RODZAJE_WYMAGAN[w.rodzaj].opisz(w), brakuje: ile("brakuje"), termin: ile("termin"), dane: ile("dane"), spelnia: ile("spelnia") };
+    });
+  }
+  function naCoCzekamy(wiersze) {
+    const reguly = /* @__PURE__ */ new Map();
+    for (const w of wiersze) {
+      for (const { nazwa, p } of w.czeka) {
+        const wpis = reguly.get(nazwa) || { nazwa, graczy: 0, powody: /* @__PURE__ */ new Map() };
+        wpis.graczy += 1;
+        wpis.powody.set(p, (wpis.powody.get(p) || 0) + 1);
+        reguly.set(nazwa, wpis);
+      }
+    }
+    return [...reguly.values()].map(({ nazwa, graczy, powody }) => ({ nazwa, graczy, powod: [...powody].sort((a, b) => b[1] - a[1])[0][0] }));
+  }
+  function przypomnienie(wiersz, szablon) {
+    const zadania = wiersz.wyniki.filter((w) => w.stan === "brakuje" || w.stan === "termin");
+    if (!zadania.length) return `${wiersz.nick}: wszystkie wymagania spełnione.`;
+    const linie = zadania.map((w) => `${w.wymog}${w.ma ? ` (masz: ${w.ma})` : ""}${w.termin ? `, do ${w.termin}` : ""}`);
+    return `[b]${szablon.nazwa}[/b]
+
+[player]${wiersz.nick}[/player], do zrobienia:
+${linie.join("\n")}`;
+  }
+
+  // src/ui/formularzKartki.js
+  var naPole = (data) => new Date(data.getTime() - data.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  function formularzKartki(k, gracz, { poZapisie, poAnulowaniu }) {
+    const powod = el("select", { className: "ep-pole" }, ...POWODY.map((p) => el("option", { value: p, textContent: p })));
+    powod.value = "brak aktywności";
+    const tekst = el("input", { className: "ep-pole ep-kartka-tekst", placeholder: "Dlaczego: co dokładnie się stało" });
+    const kiedy = el("input", { className: "ep-pole", type: "datetime-local", value: naPole(/* @__PURE__ */ new Date()) });
+    const dodaj = przycisk("Dodaj kartkę", () => {
+      if (!tekst.value.trim()) {
+        k.komunikat("Napisz, dlaczego gracz dostaje kartkę.");
+        tekst.focus();
+        return;
+      }
+      zapiszWpis(k.swiat, nowyWpis({
+        idGracza: gracz.id,
+        nick: gracz.nick,
+        czlon: gracz.czlon,
+        typ: "kartka",
+        powod: powod.value,
+        tekst: tekst.value,
+        kiedy: new Date(kiedy.value).toISOString(),
+        autor: window.game_data?.player?.name
+      }));
+      poZapisie();
+    }, "ep-glowny");
+    return el(
+      "div",
+      { className: "ep-sekcja ep-wiersz ep-kartka" },
+      el("b", { textContent: `Żółta kartka: ${gracz.nick}` }),
+      "Za co",
+      powod,
+      tekst,
+      "Kiedy",
+      kiedy,
+      dodaj,
+      przycisk("Anuluj", poAnulowaniu)
+    );
   }
 
   // src/ui/kolumny.js
@@ -2786,49 +3750,8 @@ ${tabela(
     klasa: (w) => w.typ ? `ep-typ-${w.typ}` : "ep-szary"
   };
 
-  // src/ui/sladSelekcji.js
-  var liczba3 = (v) => typeof v === "number" ? v.toLocaleString("pl-PL") : String(v);
-  function opisWyniku(r) {
-    if (r.s === "brak") return `brak danych${r.p ? `: ${r.p}` : ""}`;
-    if (r.s === "wylaczone") return `pominięte${r.p ? `: ${r.p}` : ""}`;
-    const wartosc2 = r.w === true ? "tak" : r.w === false ? "nie" : liczba3(r.w);
-    return r.p ? `${wartosc2} (${r.p})` : wartosc2;
-  }
-  function klasaWyniku(r) {
-    if (r.s !== "ok") return "ep-szary";
-    if (r.w === true) return "ep-dobrze";
-    return r.w === false ? "ep-zle" : "";
-  }
-  var krotko = (r) => {
-    if (r.s === "brak") return "brak danych";
-    if (r.s === "wylaczone") return "pominięte";
-    if (r.w === true) return "tak";
-    if (r.w === false) return typeof r.st === "number" ? `nie, ${Math.round(r.st * 100)}%` : "nie";
-    return liczba3(r.w);
-  };
-  var kolWezla = (klucz2, tytul, wyniki) => ({
-    klucz: klucz2,
-    tytul,
-    wartosc: (w) => krotko(wyniki(w)),
-    klasa: (w) => klasaWyniku(wyniki(w))
-  });
-  function pozycja(wezel) {
-    const naglowek3 = el(
-      "div",
-      { className: "ep-slad-wiersz" },
-      el("span", { className: "ep-slad-nazwa", textContent: wezel.waga === null ? wezel.nazwa : `${wezel.nazwa} (waga ${wezel.waga})` }),
-      el("span", { className: klasaWyniku(wezel), textContent: opisWyniku(wezel) })
-    );
-    const dzieci = wezel.typ === "grupa" ? [] : wezel.dzieci.filter((d) => d.typ !== "stala");
-    return el("li", {}, naglowek3, dzieci.length ? el("ul", { className: "ep-slad" }, ...dzieci.map(pozycja)) : null);
-  }
-  function drzewoSladu(slad) {
-    return el("ul", { className: "ep-slad ep-slad-glowny" }, pozycja(slad));
-  }
-  function liniaSladu(slad) {
-    const punkty = slad.dzieci[0];
-    return (punkty?.dzieci || []).map((d) => `${d.nazwa}: ${opisWyniku(d)}`);
-  }
+  // src/ui/info.js
+  var info = (tekst) => el("span", { className: "ep-info", textContent: "(i)" }, el("span", { className: "ep-info-tekst", textContent: tekst }));
 
   // src/ui/tabela.js
   function przygotujKolumny(kolumny) {
@@ -2856,9 +3779,9 @@ ${tabela(
     const tabela2 = el("table", { className: "ep-tabela" }, glowa, cialo);
     function rysuj() {
       const komorki = kol.map((k) => {
-        const th = el("th", { title: k.tytul });
+        const th = el("th", { title: k.opis || k.tytul });
         if (k.ikona) th.appendChild(k.ikona());
-        else th.textContent = k.tytul;
+        else th.textContent = k.opis ? `${k.tytul} (i)` : k.tytul;
         if (k.liczbowa) th.classList.add("ep-liczba");
         if (k.klucz === klucz2) th.classList.add(malejaco ? "ep-malejaco" : "ep-rosnaco");
         th.addEventListener("click", () => {
@@ -2905,6 +3828,48 @@ ${tabela(
     };
   }
 
+  // src/rdzen/statusy.js
+  var STATUSY = {
+    green: "aktywny",
+    yellow: "nieaktywny 2 dni",
+    red: "nieaktywny tydzień",
+    vacation: "zastępstwo",
+    banned: "zablokowany"
+  };
+  var ODSWIEZANIE_MS2 = 36e5;
+  function czytajStatusy(strona) {
+    const wynik = [];
+    for (const wiersz of strona.querySelectorAll("tr")) {
+      const link = wiersz.querySelector('a[href*="screen=info_player"]');
+      const ikona = wiersz.querySelector('img[src*="stat/"]');
+      if (!link || !ikona) continue;
+      const id = /[?&]id=(\d+)/.exec(link.getAttribute("href"))?.[1];
+      const status = STATUSY[/stat\/(\w+)\./.exec(ikona.getAttribute("src"))?.[1]];
+      if (id && status) wynik.push({ id, status });
+    }
+    return wynik;
+  }
+  async function odswiezStatusy(dane2, { teraz: teraz2 = Date.now(), wymus = false } = {}) {
+    dane2.statusy = dane2.statusy || {};
+    const ostatni = Math.max(0, ...Object.values(dane2.statusy).map((s) => new Date(s.data).getTime()));
+    if (!wymus && teraz2 - ostatni < ODSWIEZANIE_MS2) return false;
+    const strona = await pobierzStrone(urlGry({ screen: "ally", mode: "members" }));
+    const lista = strona ? czytajStatusy(strona) : [];
+    const data = new Date(teraz2).toISOString();
+    for (const { id, status } of lista) dane2.statusy[id] = { status, data };
+    return lista.length > 0;
+  }
+  function polaczStatusy(obecne, nowe) {
+    let dodane = 0;
+    for (const [id, wpis] of Object.entries(nowe || {})) {
+      if (!obecne[id] || obecne[id].data < wpis.data) {
+        obecne[id] = wpis;
+        dodane += 1;
+      }
+    }
+    return dodane;
+  }
+
   // src/rdzen/eksport.js
   function polaczDane(obecne, nowe, swiat) {
     if (nowe.swiat !== swiat) throw new Error(`Plik jest ze świata ${nowe.swiat}, a grasz na ${swiat}.`);
@@ -2932,14 +3897,16 @@ ${tabela(
     obecne.wysylki = obecne.wysylki || {};
     const wysylki = polaczWysylki(obecne.wysylki, nowe.wysylki);
     if (wysylki) dodane.push(`wysyłki: ${wysylki}`);
-    obecne.reguly = obecne.reguly || {};
-    for (const [id, zestaw] of Object.entries(nowe.reguly || {})) {
-      const moj = obecne.reguly[id];
-      if (!moj || new Date(zestaw.zmieniono) > new Date(moj.zmieniono)) {
-        obecne.reguly[id] = zestaw;
-        dodane.push(`reguły: ${zestaw.nazwa}`);
-      }
+    if (nowe.selekcja?.zmieniono && nowe.selekcja.zmieniono > (obecne.selekcja?.zmieniono || "")) {
+      obecne.selekcja = nowe.selekcja;
+      dodane.push("szablony selekcji");
     }
+    obecne.naruszenia = obecne.naruszenia || { wpisy: {}, ra: {} };
+    const naruszenia = polaczNaruszenia(obecne.naruszenia, nowe.naruszenia);
+    if (naruszenia) dodane.push(`dziennik mrożeń: ${naruszenia}`);
+    obecne.statusy = obecne.statusy || {};
+    const statusy = polaczStatusy(obecne.statusy, nowe.statusy);
+    if (statusy) dodane.push(`statusy: ${statusy}`);
     obecne.dolaczenia = obecne.dolaczenia || {};
     const dolaczenia = polaczDolaczenia(obecne.dolaczenia, nowe.dolaczenia);
     if (dolaczenia) dodane.push(`dołączenia: ${dolaczenia}`);
@@ -3103,576 +4070,100 @@ ${tabela(
     );
   }
 
-  // src/rdzen/normy.js
-  var BUDYNEK_JEDNOSTKI = {
-    spear: "barracks",
-    sword: "barracks",
-    axe: "barracks",
-    spy: "stable",
-    light: "stable",
-    heavy: "stable",
-    ram: "garage",
-    catapult: "garage"
-  };
-  var NAZWY_SUROWCOW = { wood: "drewno", stone: "glina", iron: "żelazo" };
-  var NAZWY_BUDYNKOW = { barracks: "koszary", stable: "stajnia", garage: "warsztat" };
-  var DOBA_S = 86400;
-  var czasRekrutacji = (jednostka2, poziom, s) => s.jednostki[jednostka2].buildTime * (2 / 3) * 1.06 ** -poziom;
-  var produkcjaKopalni = (poziom, s) => poziom > 0 ? Math.round(s.baseProduction * 1.163118 ** (poziom - 1) * s.speed) : 0;
-  var pojemnoscZagrody = (poziom) => poziom > 0 ? Math.floor(240 * 100 ** ((poziom - 1) / 29)) : 0;
-  function ludnoscBudynkow(budynki2, s) {
-    return Object.entries(budynki2).reduce((suma3, [id, poziom]) => {
-      const budynek = s.budynki[id];
-      return suma3 + (budynek && poziom > 0 ? Math.round(budynek.pop * budynek.popFactor ** (poziom - 1)) : 0);
-    }, 0);
-  }
-  function ludnoscWojska(wojsko2, s) {
-    return Object.entries(wojsko2).reduce((suma3, [id, ile]) => suma3 + (ile || 0) * (s.jednostki[id]?.pop || 0), 0);
-  }
-  function zagrodaWioski(wioska, s) {
-    if (!wioska.budynki || !wioska.wlasne) return null;
-    const naWojsko = pojemnoscZagrody(wioska.budynki.farm || 0) - ludnoscBudynkow(wioska.budynki, s);
-    return { naWojsko, wolne: naWojsko - ludnoscWojska(wioska.wlasne, s) };
-  }
-  function maksProdukcji(wioska, sklad, s, udzial, dni2 = 7) {
-    const zagroda = zagrodaWioski(wioska, s);
-    if (!zagroda) return null;
-    if (zagroda.wolne <= 0) return { ludnoscNaDobe: 0, ogranicza: "zagroda pełna", wolne: zagroda.wolne };
-    const wykonalne = Object.entries(sklad).filter(([id, ile]) => ile > 0 && (wioska.budynki[BUDYNEK_JEDNOSTKI[id]] || 0) > 0);
-    if (!wykonalne.length) return { ludnoscNaDobe: 0, ogranicza: "brak budynku rekrutacji", wolne: zagroda.wolne };
-    const czas = {};
-    const koszt = { wood: 0, stone: 0, iron: 0 };
-    let ludnosc3 = 0;
-    for (const [id, ile] of wykonalne) {
-      const budynek = BUDYNEK_JEDNOSTKI[id];
-      czas[budynek] = (czas[budynek] || 0) + ile * czasRekrutacji(id, wioska.budynki[budynek], s);
-      for (const surowiec of Object.keys(koszt)) koszt[surowiec] += ile * KOSZTY[id][surowiec];
-      ludnosc3 += ile * s.jednostki[id].pop;
-    }
-    const limity = [
-      ...Object.entries(czas).map(([budynek, sekundy]) => [DOBA_S / sekundy, NAZWY_BUDYNKOW[budynek]]),
-      ...Object.entries(koszt).map(([surowiec, ile]) => [
-        produkcjaKopalni(wioska.budynki[surowiec] || 0, s) * 24 * (udzial / 100) / ile,
-        NAZWY_SUROWCOW[surowiec]
-      ]),
-      [zagroda.wolne / (ludnosc3 * dni2), "zagroda"]
-    ];
-    const [zestawow, ogranicza] = limity.reduce((a, b) => b[0] < a[0] ? b : a);
-    return { ludnoscNaDobe: Math.round(zestawow * ludnosc3), ogranicza, wolne: zagroda.wolne };
-  }
-  function czytajSklad(tekst) {
-    return Object.fromEntries(String(tekst).split(",").map((p) => p.trim().split("=")).filter(([id, ile]) => BUDYNEK_JEDNOSTKI[id] && Number(ile) > 0).map(([id, ile]) => [id, Number(ile)]));
-  }
-
-  // src/rdzen/zrodla.js
-  var DOBA2 = 864e5;
-  var WSZYSTKIE = Object.keys(JEDNOSTKI);
-  var ok = (w, reszta = {}) => ({ s: "ok", w, ...reszta });
-  var brak = (p) => ({ s: "brak", w: null, p });
-  var wartosc = (w, powod, reszta) => w === null || w === void 0 ? brak(powod) : ok(w, reszta);
-  function zbudujKontekst({ model, obstawy: obstawy2, dane: dane2, ustawienia, stale = null, przejecia: przejecia3 = [], teraz: teraz2 = Date.now() }) {
-    const wiosek = /* @__PURE__ */ new Map();
-    for (const w of model.wioski) wiosek.set(w.idGracza, [...wiosek.get(w.idGracza) || [], w]);
-    const aktywnosc2 = new Map(obstawy2.aktywnosc.map((a) => [a.id, a]));
-    const rankingi = /* @__PURE__ */ new Map();
-    const migawki = /* @__PURE__ */ new Map();
-    const zdobyte = /* @__PURE__ */ new Map();
-    for (const p of przejecia3) zdobyte.set(p.idWioski, Math.max(zdobyte.get(p.idWioski) || 0, p.czas));
-    const ruchy2 = ruchyCzlonow(dane2.puls, ustawienia, null, teraz2);
-    return {
-      teraz: teraz2,
-      stale,
-      dane: dane2,
-      ustawienia,
-      gracze: model.gracze.map((g) => ({ ...g, wioskiLista: wiosek.get(g.id) || [], aktywnosc: aktywnosc2.get(g.id) || null })),
-      ruchy: ruchy2,
-      zdobyte,
-      rankingWiersz(id, okres) {
-        if (!rankingi.has(okres)) rankingi.set(okres, new Map(rankingCzlonow(dane2.puls, ustawienia, String(okres), teraz2).map((w) => [w.id, w])));
-        return rankingi.get(okres).get(id) || null;
-      },
-      migawkaObecna(tag) {
-        if (!migawki.has(tag)) migawki.set(tag, dane2.czlony[tag] ? migawkaCzlonu(dane2.czlony[tag]) : null);
-        return migawki.get(tag);
-      }
-    };
-  }
-  function okresSkanow(g, k, okres) {
-    const lista = k.dane.historia?.[g.czlon];
-    const nowa = k.migawkaObecna(g.czlon);
-    if (!nowa || !lista?.length) return null;
-    const baza2 = migawkaBazowa(lista, String(okres), k.teraz) || lista[0];
-    if (baza2.data >= nowa.data || !baza2.gracze[g.id] || !nowa.gracze[g.id]) return null;
-    return { stary: baza2.gracze[g.id], nowy: nowa.gracze[g.id], dni: (new Date(nowa.data) - new Date(baza2.data)) / DOBA2 };
-  }
-  function roznicaWojska(g, k, okres, jednostki) {
-    const o = okresSkanow(g, k, okres);
-    if (!o) return brak("potrzebne dwa skany z różnych dni");
-    const stare = ludnosc2(o.stary.wojsko, jednostki);
-    const nowe = ludnosc2(o.nowy.wojsko, jednostki);
-    return stare === null || nowe === null ? brak("brak wojska w jednym ze skanów") : ok(nowe - stare);
-  }
-  function produkcja(g, k, okres, jednostki) {
-    const o = okresSkanow(g, k, okres);
-    if (!o) return brak("potrzebne dwa skany z różnych dni");
-    if (o.dni < 0.9) return brak("skany z odstępem krótszym niż doba");
-    const stare = ludnosc2(o.stary.wojsko, jednostki);
-    const nowe = ludnosc2(o.nowy.wojsko, jednostki);
-    if (stare === null || nowe === null) return brak("brak wojska w jednym ze skanów");
-    const walka = k.rankingWiersz(g.id, okres)?.walka ?? null;
-    const stracilWioske = o.nowy.wioski !== null && o.stary.wioski !== null && o.nowy.wioski < o.stary.wioski;
-    if (nowe < stare) return brak(`spadek wojska o ${stare - nowe} ludności${walka ? `, pokonanych w okresie ${walka}` : ""}: straty zasłaniają rekrutację`);
-    const naDobe = Math.round((nowe - stare) / o.dni);
-    if (walka === 0 && !stracilWioske) return ok(naDobe, { pewnosc: "wysoka", p: `${Math.round(o.dni)} dni, bez walki` });
-    return ok(naDobe, { pewnosc: "dolna", p: `co najmniej, ${walka === null ? "walka nieznana" : "walka lub straty"} w okresie` });
-  }
-  function zPulsu(pole2, g, k, okres) {
-    const w = k.rankingWiersz(g.id, okres);
-    if (!w) return brak("brak gracza w dziennych migawkach");
-    return wartosc(w[pole2], "potrzebne dwie dzienne migawki");
-  }
-  function ciaglosc(g, k, okres) {
-    const dni2 = [];
-    const migawki = (k.dane.puls?.migawki || []).slice(-(okres + 1));
-    const stan = (m) => m.czlony[g.czlon]?.[g.id] || Object.values(m.czlony).map((c) => c[g.id]).find(Boolean) || null;
-    for (let i = 1; i < migawki.length; i += 1) {
-      const a = stan(migawki[i - 1]);
-      const b = stan(migawki[i]);
-      if (a && b) dni2.push(a.some((v, j) => v !== b[j]));
-    }
-    return dni2;
-  }
-  var MIN_DNI_CIAGLOSCI = 7;
-  function glownaWioska(g) {
-    return g.wioskiLista.filter((w) => w.budynki).sort((a, b) => b.punkty - a.punkty)[0] || null;
-  }
-  function zajetaZagroda(g, k) {
-    if (!k.stale) return brak("brak danych świata");
-    const stany = g.wioskiLista.map((w) => zagrodaWioski(w, k.stale)).filter(Boolean);
-    if (!stany.length) return brak("brak skanu budynków i wojska");
-    const naWojsko = stany.reduce((s, z) => s + z.naWojsko, 0);
-    const wolne = stany.reduce((s, z) => s + Math.max(0, z.wolne), 0);
-    return naWojsko > 0 ? ok(Math.round((naWojsko - wolne) / naWojsko * 100)) : brak("brak miejsca na wojsko");
-  }
-  var OBSTAWY = { wysyła: true, "w drodze": true, ignoruje: false };
-  var POLA = {
-    "dostep.pelny": { nazwa: "Pełny dostęp do danych", czytaj: (g) => wartosc(g.kryteria.dostep, g.braki.join(", ") || "brak skanu") },
-    "wioski.liczba": { nazwa: "Liczba wiosek", czytaj: (g) => wartosc(g.wioski, "brak wiosek w skanie") },
-    "wioski.delta": { nazwa: "Przyrost wiosek", okres: true, czytaj: (g, k, o) => zPulsu("wioski", g, k, o) },
-    "punkty.suma": { nazwa: "Punkty", czytaj: (g) => wartosc(g.punkty, "brak wiosek w skanie") },
-    "punkty.delta": { nazwa: "Przyrost punktów", okres: true, czytaj: (g, k, o) => zPulsu("punkty", g, k, o) },
-    "wojsko.ludnosc": { nazwa: "Wojsko (ludność)", czytaj: (g) => wartosc(wojskoGracza(g, WSZYSTKIE), "brak skanu wojska") },
-    "wojsko.deff": { nazwa: "Deff (ludność)", czytaj: (g) => wartosc(wojskoGracza(g, JEDNOSTKI_DEFF), "brak skanu wojska") },
-    "wojsko.off": { nazwa: "OFF (ludność)", czytaj: (g) => wartosc(wojskoGracza(g, JEDNOSTKI_OFF), "brak skanu wojska") },
-    "wojsko.delta": { nazwa: "Zmiana wojska (ludność)", okres: true, czytaj: (g, k, o) => roznicaWojska(g, k, o, WSZYSTKIE) },
-    "produkcja.dzienna": { nazwa: "Produkcja wojska (ludność na dobę)", okres: true, czytaj: (g, k, o) => produkcja(g, k, o, WSZYSTKIE) },
-    "produkcja.deff": { nazwa: "Produkcja deffu (ludność na dobę)", okres: true, czytaj: (g, k, o) => produkcja(g, k, o, JEDNOSTKI_DEFF) },
-    "produkcja.off": { nazwa: "Produkcja OFF (ludność na dobę)", okres: true, czytaj: (g, k, o) => produkcja(g, k, o, JEDNOSTKI_OFF) },
-    "zagroda.zajete": { nazwa: "Zagrody zajęte wojskiem (%)", czytaj: (g, k) => zajetaZagroda(g, k) },
-    "eko.min": {
-      nazwa: "Najsłabsza kopalnia głównej wioski",
-      czytaj: (g) => {
-        const glowna = glownaWioska(g);
-        return glowna ? ok(Math.min(glowna.budynki.wood || 0, glowna.budynki.stone || 0, glowna.budynki.iron || 0)) : brak("brak skanu budynków");
-      }
-    },
-    "obstawy.aktywny": { nazwa: "Obstawia", czytaj: (g) => wartosc(OBSTAWY[g.aktywnosc?.status], g.aktywnosc?.status === "front" ? "gracz na froncie" : "dane obstaw niepełne") },
-    "obstawy.paczki": { nazwa: "Paczki na obstawach", czytaj: (g) => wartosc(g.aktywnosc?.paczki, "brak danych obstaw") },
-    "obstawy.udzial": { nazwa: "Udział deffu na obstawach (%)", czytaj: (g) => wartosc(g.aktywnosc?.udzial, "brak danych obstaw") },
-    "kiszenie.procent": {
-      nazwa: "Deff stojący w domu poza frontem (%)",
-      czytaj: (g, k) => {
-        const dane2 = kiszenieGracza(g, k);
-        if (dane2.s) return dane2;
-        return dane2.razem > 0 ? ok(Math.round(dane2.poza / dane2.razem * 100)) : brak("gracz nie ma deffu");
-      }
-    },
-    "kiszenie.paczki": {
-      nazwa: "Paczki deffu w domu poza frontem",
-      czytaj: (g, k) => {
-        const dane2 = kiszenieGracza(g, k);
-        return dane2.s ? dane2 : ok(Math.round(dane2.poza * 10) / 10);
-      }
-    },
-    "kiszenie.brak": { nazwa: "Nie kisi deffu", czytaj: (g) => wartosc(g.kryteria.deff, "brak wojska albo wiosek wroga") },
-    "walka.delta": { nazwa: "Nowi pokonani (RA + RO + RW)", okres: true, czytaj: (g, k, o) => zPulsu("walka", g, k, o) },
-    "ra.delta": { nazwa: "Nowi pokonani w ataku", okres: true, czytaj: (g, k, o) => zPulsu("ra", g, k, o) },
-    "ro.delta": { nazwa: "Nowi pokonani w obronie", okres: true, czytaj: (g, k, o) => zPulsu("ro", g, k, o) },
-    "rw.delta": { nazwa: "Nowi pokonani we wsparciu", okres: true, czytaj: (g, k, o) => zPulsu("rw", g, k, o) },
-    "aktywnosc.procentDni": {
-      nazwa: "Dni z aktywnością (%)",
-      okres: true,
-      czytaj: (g, k, o) => {
-        const dni2 = ciaglosc(g, k, o);
-        if (dni2.length < MIN_DNI_CIAGLOSCI) return brak(`dziennych migawek ${dni2.length}, potrzeba ${MIN_DNI_CIAGLOSCI}`);
-        return ok(Math.round(dni2.filter(Boolean).length / dni2.length * 100));
-      }
-    },
-    "aktywnosc.przerwa": {
-      nazwa: "Najdłuższa przerwa (dni)",
-      okres: true,
-      czytaj: (g, k, o) => {
-        const dni2 = ciaglosc(g, k, o);
-        if (dni2.length < MIN_DNI_CIAGLOSCI) return brak(`dziennych migawek ${dni2.length}, potrzeba ${MIN_DNI_CIAGLOSCI}`);
-        let najdluzsza = 0;
-        let obecna = 0;
-        for (const aktywny of dni2) {
-          obecna = aktywny ? 0 : obecna + 1;
-          najdluzsza = Math.max(najdluzsza, obecna);
-        }
-        return ok(najdluzsza);
-      }
-    },
-    "wiek.wCzlonach": {
-      nazwa: "Dni od dołączenia",
-      czytaj: (g, k) => {
-        const ruch = k.ruchy.find((r) => r.id === g.id && r.rodzaj === "dołączył");
-        return ruch ? ok(Math.floor((k.teraz - new Date(ruch.doDaty).getTime()) / DOBA2)) : brak("dołączył przed pierwszą migawką");
-      }
-    },
-    "szlachta.potencjal": {
-      nazwa: "Ma Pałac",
-      czytaj: (g) => {
-        const zBudynkami = g.wioskiLista.filter((w) => w.budynki);
-        return zBudynkami.length ? ok(zBudynkami.some((w) => (w.budynki.snob || 0) > 0)) : brak("brak skanu budynków");
-      }
-    },
-    "dziennik.saldo": {
-      nazwa: "Saldo dziennika",
-      czytaj: (g, k) => ok(wpisyGracza(k.dane, g.id).reduce((s, w) => s + (w.punkty || 0), 0))
-    }
-  };
-  function kiszenieGracza(g, k) {
-    const znane = g.wioskiLista.filter((w) => w.paczkiWDomu !== null && w.bezpieczna !== null);
-    if (!znane.length) return brak("brak skanu obrony albo wiosek wroga");
-    const paczka = k.ustawienia.paczka;
-    return {
-      poza: znane.filter((w) => w.bezpieczna).reduce((s, w) => s + w.paczkiWDomu, 0),
-      razem: g.wioskiLista.reduce((s, w) => s + liczPaczki(w.wlasne, paczka), 0)
-    };
-  }
-  function wojskoGracza(g, jednostki) {
-    const zWojskiem = g.wioskiLista.filter((w) => w.wlasne);
-    return zWojskiem.length ? zWojskiem.reduce((s, w) => s + ludnosc2(w.wlasne, jednostki), 0) : null;
-  }
-  function czytajPole(pole2, g, k, okres) {
-    const definicja = POLA[pole2];
-    return definicja ? definicja.czytaj(g, k, Number(okres) || 7) : brak(`nieznane pole ${pole2}`);
-  }
-  function wioskiDoNormy(g, k, wiekWioskiMin) {
-    const granica = k.teraz - wiekWioskiMin * DOBA2;
-    const swieze = g.wioskiLista.filter((w) => (k.zdobyte.get(String(w.id)) || 0) > granica);
-    const brane = g.wioskiLista.filter((w) => !swieze.includes(w) && w.budynki && w.wlasne);
-    return { brane, swieze: swieze.length, bez: g.wioskiLista.length - swieze.length - brane.length };
-  }
-  var opisNormy = ({ brane, swieze, bez }, reszta = "") => [
-    `z ${brane.length} wiosek`,
-    reszta,
-    swieze ? `pominięte świeżo przejęte: ${swieze}` : "",
-    bez ? `bez skanu: ${bez}` : ""
-  ].filter(Boolean).join(", ");
-  var NORMY = {
-    produkcja: {
-      nazwa: "Produkcja wojska, którą wioski mogą utrzymać (ludność na dobę)",
-      czytaj(g, k, { udzial, wiekWioskiMin, skladOff, okres }) {
-        if (!k.stale) return brak("brak danych świata");
-        const wioski3 = wioskiDoNormy(g, k, wiekWioskiMin);
-        if (!wioski3.brane.length) return brak(wioski3.swieze ? "same świeżo przejęte wioski" : "brak skanu budynków i wojska");
-        const off = czytajSklad(skladOff);
-        const wyniki = wioski3.brane.map((w) => maksProdukcji(w, w.typ === "off" ? off : k.ustawienia.paczka, k.stale, udzial, okres));
-        const ograniczenia = {};
-        for (const r of wyniki) ograniczenia[r.ogranicza] = (ograniczenia[r.ogranicza] || 0) + r.ludnoscNaDobe + 1;
-        const glowne = Object.entries(ograniczenia).sort((a, b) => b[1] - a[1])[0][0];
-        return ok(wyniki.reduce((s, r) => s + r.ludnoscNaDobe, 0), { p: opisNormy(wioski3, `ogranicza: ${glowne}`) });
-      }
-    },
-    wojsko: {
-      nazwa: "Wojsko, które mieści się w zagrodach (ludność)",
-      czytaj(g, k, { wiekWioskiMin }) {
-        if (!k.stale) return brak("brak danych świata");
-        const wioski3 = wioskiDoNormy(g, k, wiekWioskiMin);
-        if (!wioski3.brane.length) return brak("brak skanu budynków i wojska");
-        const miejsce = wioski3.brane.reduce((s, w) => s + Math.max(0, zagrodaWioski(w, k.stale).naWojsko), 0);
-        return ok(miejsce, { p: opisNormy(wioski3) });
-      }
-    }
-  };
-
-  // src/rdzen/reguly.js
-  var brak2 = (p) => ({ s: "brak", w: null, p });
-  var wylaczone = (p) => ({ s: "wylaczone", w: null, p });
-  var ogranicz = (v) => Math.min(1, Math.max(0, v));
-  var liczba4 = (v) => typeof v === "number" ? v.toLocaleString("pl-PL") : String(v);
-  var wybory = (obiekt) => Object.entries(obiekt).map(([id, d]) => [id, d.nazwa || d]);
-  var TYPY2 = {
-    zrodlo: {
-      nazwa: "Dane o graczu",
-      pola: [
-        { klucz: "pole", nazwa: "Dane", rodzaj: "wybor", opcje: wybory(POLA) },
-        { klucz: "okres", nazwa: "Okres (dni albo parametr)", rodzaj: "tekst", gdy: (w) => POLA[w.pole]?.okres }
-      ],
-      wejscia: { min: 0, max: 0 },
-      nowy: { pole: "wioski.liczba", okres: "okres" }
-    },
-    norma: {
-      nazwa: "Norma z wiosek",
-      pola: [
-        { klucz: "rodzaj", nazwa: "Co", rodzaj: "wybor", opcje: wybory(NORMY) },
-        { klucz: "udzial", nazwa: "Surowce na wojsko (% albo parametr)", rodzaj: "tekst", gdy: (w) => w.rodzaj === "produkcja" },
-        { klucz: "skladOff", nazwa: "Skład wioski OFF", rodzaj: "tekst", gdy: (w) => w.rodzaj === "produkcja" }
-      ],
-      wejscia: { min: 0, max: 0 },
-      nowy: { rodzaj: "produkcja", udzial: "udzialSurowcow", skladOff: "axe=700,light=75,ram=5" }
-    },
-    grupa: {
-      nazwa: "Poziom w grupie graczy",
-      pola: [
-        { klucz: "grupa", nazwa: "Grupa", rodzaj: "wybor", opcje: [["czlon", "ten sam człon"], ["plemie", "wszystkie człony"], ["podobni", "podobne punkty (±30%)"]] },
-        { klucz: "procent", nazwa: "Poziom (50 to mediana)", rodzaj: "liczba" }
-      ],
-      wejscia: { min: 1, max: 1, etykiety: ["Czego"] },
-      nowy: { grupa: "podobni", procent: 50 }
-    },
-    porownanie: {
-      nazwa: "Porównanie",
-      pola: [
-        { klucz: "operator", nazwa: "Warunek", rodzaj: "wybor", opcje: [[">=", "A co najmniej B"], ["<=", "A najwyżej B"]] },
-        { klucz: "mnoznik", nazwa: "B razy", rodzaj: "liczba" },
-        { klucz: "dodaj", nazwa: "B plus", rodzaj: "liczba" }
-      ],
-      wejscia: { min: 2, max: 2, etykiety: ["A", "B"] },
-      nowy: { operator: ">=", mnoznik: 1, dodaj: 0 }
-    },
-    stala: {
-      nazwa: "Liczba",
-      pola: [{ klucz: "wartosc", nazwa: "Wartość albo parametr", rodzaj: "tekst" }],
-      wejscia: { min: 0, max: 0 },
-      nowy: { wartosc: 1 }
-    },
-    logika: {
-      nazwa: "Logika",
-      pola: [
-        { klucz: "operator", nazwa: "Warunek", rodzaj: "wybor", opcje: [["i", "wszystkie"], ["lub", "którykolwiek"], ["nie", "odwrotność"], ["kzn", "co najmniej k"]] },
-        { klucz: "k", nazwa: "k", rodzaj: "liczba", gdy: (w) => w.operator === "kzn" }
-      ],
-      wejscia: { min: 1, max: 20 },
-      nowy: { operator: "i", k: 1 }
-    },
-    bramka: {
-      nazwa: "Wyjątek",
-      pola: [
-        { klucz: "gdy", nazwa: "Pomiń, gdy warunek", rodzaj: "wybor", opcje: [["tak", "jest spełniony"], ["nie", "nie jest spełniony"]] },
-        { klucz: "komunikat", nazwa: "Powód w ocenie", rodzaj: "tekst" }
-      ],
-      wejscia: { min: 2, max: 2, etykiety: ["Co oceniamy", "Warunek"] },
-      nowy: { gdy: "tak", komunikat: "wyjątek" }
-    },
-    wagi: {
-      nazwa: "Punkty z wag",
-      pola: [{ klucz: "czesciowe", nazwa: "Punkty częściowe za niepełną normę", rodzaj: "wybor", opcje: [["tak", "tak"], ["nie", "nie"]] }],
-      wejscia: { min: 1, max: 30 },
-      nowy: { czesciowe: "tak", wagi: {} }
-    },
-    etykieta: {
-      nazwa: "Wynik",
-      pola: [
-        { klucz: "progi", nazwa: "Progi (punkty nazwa; punkty nazwa)", rodzaj: "tekst" },
-        { klucz: "minPokrycie", nazwa: "Minimalne pokrycie (% albo parametr)", rodzaj: "tekst" },
-        { klucz: "ochronaTekst", nazwa: "Wynik przy ochronie", rodzaj: "tekst" }
-      ],
-      wejscia: { min: 1, max: 2, etykiety: ["Punkty", "Ochrona (opcjonalnie)"] },
-      nowy: { progi: "70 zostaje; 40 do rozmowy; 0 do wyrzucenia", minPokrycie: "minPokrycie", ochronaTekst: "nowy" }
-    }
-  };
-  var nazwaWezla = (wezel) => wezel.nazwa || TYPY2[wezel.typ]?.nazwa || wezel.typ;
-  function czytajProgi(tekst) {
-    return String(tekst).split(";").map((p) => p.trim()).filter(Boolean).map((p) => {
-      const [, prog, nazwa] = p.match(/^(-?\d+(?:[.,]\d+)?)\s+(.+)$/) || [];
-      return [Number(String(prog).replace(",", ".")), nazwa];
-    }).filter(([prog, nazwa]) => Number.isFinite(prog) && nazwa).sort((a, b) => b[0] - a[0]);
-  }
-  function percentyl(wartosci, procent) {
-    const lista = [...wartosci].sort((a, b) => a - b);
-    const miejsce = (lista.length - 1) * (procent / 100);
-    const dol = Math.floor(miejsce);
-    const gora = Math.min(lista.length - 1, dol + 1);
-    return lista[dol] + (lista[gora] - lista[dol]) * (miejsce - dol);
-  }
-  function silnikReguly(zestaw, kontekst) {
-    const pamiec = /* @__PURE__ */ new Map();
-    const parametr = (v) => {
-      if (typeof v === "string" && Object.hasOwn(zestaw.parametry || {}, v)) return zestaw.parametry[v];
-      return typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : v;
-    };
-    const grupaGracza = (wezel, g) => {
-      if (wezel.grupa === "czlon") return kontekst.gracze.filter((x) => x.czlon === g.czlon);
-      if (wezel.grupa === "podobni") {
-        if (g.punkty === null) return [];
-        return kontekst.gracze.filter((x) => x.punkty !== null && x.punkty >= g.punkty * 0.7 && x.punkty <= g.punkty * 1.3);
-      }
-      return kontekst.gracze;
-    };
-    const OBLICZ = {
-      zrodlo: (w, g) => czytajPole(w.pole, g, kontekst, parametr(w.okres)),
-      norma: (w, g) => NORMY[w.rodzaj]?.czytaj(g, kontekst, {
-        udzial: Number(parametr(w.udzial)) || 40,
-        skladOff: w.skladOff || "",
-        wiekWioskiMin: Number(parametr("wiekWioskiMin")) || 0,
-        okres: Number(parametr("okres")) || 7
-      }) || brak2("nieznana norma"),
-      stala: (w) => {
-        const v = Number(parametr(w.wartosc));
-        return Number.isFinite(v) ? { s: "ok", w: v } : brak2(`nieznany parametr ${w.wartosc}`);
-      },
-      grupa(w, g) {
-        const wartosci = grupaGracza(w, g).map((x) => licz(w.wejscia[0], x)).filter((r) => r.s === "ok" && typeof r.w === "number").map((r) => r.w);
-        const minimum = Number(parametr("minGrupa")) || 1;
-        if (wartosci.length < minimum) return brak2(`w grupie danych od ${wartosci.length} graczy, potrzeba ${minimum}`);
-        return { s: "ok", w: Math.round(percentyl(wartosci, Number(w.procent) || 50) * 10) / 10, p: `grupa ${wartosci.length} graczy` };
-      },
-      porownanie(w, g) {
-        const a = licz(w.wejscia[0], g);
-        if (a.s !== "ok") return a;
-        const b = licz(w.wejscia[1], g);
-        if (b.s !== "ok") return b;
-        const prog = b.w * (Number(w.mnoznik) || (w.mnoznik === 0 ? 0 : 1)) + (Number(w.dodaj) || 0);
-        const wiecej = w.operator !== "<=";
-        const spelnia = wiecej ? a.w >= prog : a.w <= prog;
-        const opis2 = `${liczba4(a.w)} wobec ${liczba4(Math.round(prog * 10) / 10)}${a.p ? ` (${a.p})` : ""}${b.p ? `; norma: ${b.p}` : ""}`;
-        if (!spelnia && wiecej && a.pewnosc === "dolna") return brak2(`${opis2}: to tylko dolna granica`);
-        const st = wiecej ? prog > 0 ? ogranicz(a.w / prog) : 1 : a.w > 0 ? ogranicz(prog / a.w) : 1;
-        return { s: "ok", w: spelnia, st, p: opis2 };
-      },
-      logika(w, g) {
-        const wyniki = w.wejscia.map((id) => licz(id, g)).filter((r) => r.s !== "wylaczone");
-        if (!wyniki.length) return wylaczone("wszystkie wejścia pominięte");
-        const braki = wyniki.filter((r) => r.s === "brak");
-        const prawdy = wyniki.filter((r) => r.s === "ok" && r.w === true).length;
-        const powodBraku = braki[0]?.p;
-        if (w.operator === "nie") return wyniki[0].s === "ok" ? { s: "ok", w: wyniki[0].w !== true } : brak2(powodBraku);
-        if (w.operator === "lub") {
-          if (prawdy) return { s: "ok", w: true };
-          return braki.length ? brak2(powodBraku) : { s: "ok", w: false };
-        }
-        const k = w.operator === "kzn" ? Number(w.k) || 1 : wyniki.length;
-        if (prawdy >= k) return { s: "ok", w: true };
-        return prawdy + braki.length >= k ? brak2(powodBraku) : { s: "ok", w: false };
-      },
-      bramka(w, g) {
-        const warunek = licz(w.wejscia[1], g);
-        if (warunek.s !== "ok") return brak2(`nie wiadomo, czy wyjątek obowiązuje: ${warunek.p}`);
-        if (warunek.w === true === (w.gdy !== "nie")) return wylaczone(w.komunikat || "wyjątek");
-        return licz(w.wejscia[0], g);
-      },
-      wagi(w, g) {
-        let wszystkie = 0;
-        let znane = 0;
-        let zdobyte = 0;
-        for (const id of w.wejscia) {
-          const r = licz(id, g);
-          const waga = Number(w.wagi?.[id] ?? 1);
-          if (r.s === "wylaczone") continue;
-          wszystkie += waga;
-          if (r.s !== "ok") continue;
-          znane += waga;
-          const czesc = w.czesciowe === "tak" && typeof r.st === "number" ? r.st : 0;
-          zdobyte += waga * (r.w === true ? 1 : czesc);
-        }
-        const pokrycie = wszystkie ? Math.round(znane / wszystkie * 100) : 0;
-        if (!znane) return { ...brak2("żadne kryterium nie ma danych"), pokrycie };
-        return { s: "ok", w: Math.round(zdobyte / znane * 100), pokrycie, p: `pokrycie ${pokrycie}%` };
-      },
-      etykieta(w, g) {
-        const ochrona = w.wejscia[1] ? licz(w.wejscia[1], g) : null;
-        if (ochrona?.s === "ok" && ochrona.w === true) return { s: "ok", w: w.ochronaTekst || "chroniony", p: ochrona.p };
-        const punkty = licz(w.wejscia[0], g);
-        const minimum = Number(parametr(w.minPokrycie)) || 0;
-        if (punkty.s !== "ok" || (punkty.pokrycie ?? 100) < minimum) return { s: "ok", w: "za mało danych", p: `pokrycie ${punkty.pokrycie ?? 0}%, potrzeba ${minimum}%` };
-        const prog = czytajProgi(w.progi).find(([wartosc2]) => punkty.w >= wartosc2);
-        return { s: "ok", w: prog ? prog[1] : "bez wyniku", p: `${punkty.w} punktów` };
-      }
-    };
-    function licz(id, g) {
-      const klucz2 = `${g.id}|${id}`;
-      if (pamiec.has(klucz2)) return pamiec.get(klucz2);
-      const wezel = zestaw.wezly[id];
-      const wynik = wezel && OBLICZ[wezel.typ] ? OBLICZ[wezel.typ](wezel, g) : brak2(`brak węzła ${id}`);
-      pamiec.set(klucz2, wynik);
-      return wynik;
-    }
-    function slad(g, id = zestaw.wynik) {
-      const wezel = zestaw.wezly[id];
-      return { id, nazwa: nazwaWezla(wezel), typ: wezel.typ, waga: null, ...licz(id, g), dzieci: (wezel.wejscia || []).map((dziecko) => ({ ...slad(g, dziecko), waga: wezel.typ === "wagi" ? Number(wezel.wagi?.[dziecko] ?? 1) : null })) };
-    }
-    return { licz, slad };
-  }
-  function osiagalne(zestaw, start = zestaw.wynik, zbior = /* @__PURE__ */ new Set()) {
-    if (zbior.has(start) || !zestaw.wezly[start]) return zbior;
-    zbior.add(start);
-    for (const id of zestaw.wezly[start].wejscia || []) osiagalne(zestaw, id, zbior);
-    return zbior;
-  }
-  function walidujZestaw(zestaw) {
-    const bledy = [];
-    const wezly = zestaw.wezly || {};
-    if (!wezly[zestaw.wynik]) return ["Zestaw nie ma węzła wyniku."];
-    if (wezly[zestaw.wynik].typ !== "etykieta") bledy.push("Wyjście zestawu musi być węzłem Wynik.");
-    for (const [id, wezel] of Object.entries(wezly)) {
-      const typ = TYPY2[wezel.typ];
-      const nazwa = nazwaWezla(wezel);
-      if (!typ) {
-        bledy.push(`${id}: nieznany typ ${wezel.typ}.`);
-        continue;
-      }
-      const wejscia = wezel.wejscia || [];
-      if (wejscia.length < typ.wejscia.min) bledy.push(`${nazwa}: za mało wejść (potrzeba ${typ.wejscia.min}).`);
-      if (wejscia.length > typ.wejscia.max) bledy.push(`${nazwa}: za dużo wejść (najwyżej ${typ.wejscia.max}).`);
-      for (const wejscie2 of wejscia) if (!wezly[wejscie2]) bledy.push(`${nazwa}: wejście wskazuje nieistniejący węzeł.`);
-      if (wezel.typ === "zrodlo" && !POLA[wezel.pole]) bledy.push(`${nazwa}: nieznane dane ${wezel.pole}.`);
-      if (wezel.typ === "etykieta" && !czytajProgi(wezel.progi).length) bledy.push(`${nazwa}: progi nie dają się odczytać.`);
-      if (wezel.typ === "etykieta" && wezly[wejscia[0]] && wezly[wejscia[0]].typ !== "wagi") bledy.push(`${nazwa}: pierwsze wejście musi być węzłem Punkty z wag.`);
-    }
-    const stan = {};
-    const odwiedz = (id) => {
-      if (stan[id] === "teraz") return true;
-      if (stan[id] === "gotowe" || !wezly[id]) return false;
-      stan[id] = "teraz";
-      const cykl = (wezly[id].wejscia || []).some(odwiedz);
-      stan[id] = "gotowe";
-      return cykl;
-    };
-    if (Object.keys(wezly).some(odwiedz)) bledy.push("Węzły tworzą cykl.");
-    return bledy;
-  }
-
   // src/moduly/selekcja.js
-  var KLASY_ETYKIET = { zostaje: "ep-dobrze", "do rozmowy": "ep-typ-mix", "do wyrzucenia": "ep-zle" };
+  var KLASY_WYNIKU = { czerwony: "ep-wynik-czerwony", zolty: "ep-wynik-zolty", zielony: "ep-wynik-zielony", szary: "ep-wynik-szary", termin: "ep-wynik-termin" };
+  function wiekDanych(k, czlon) {
+    const data = k.model.czlony.find((c) => c.tag === czlon)?.data;
+    return data ? Math.round((Date.now() - new Date(data).getTime()) / 36e5) : null;
+  }
+  function pasekDanych(k, wiersze) {
+    const czekaja = naCoCzekamy(wiersze).map((c) => `${c.nazwa}: ${c.graczy} graczy (${c.powod})`);
+    const skany = k.model.czlony.map((c) => `${c.tag} ${wiekDanych(k, c.tag)} h temu`);
+    const brakuje = k.model.brakujaceCzlony.length ? ` Bez skanu: ${k.model.brakujaceCzlony.join(", ")}.` : "";
+    return `Skany: ${skany.join(", ") || "brak"}.${brakuje} ${czekaja.length ? `Czeka na dane: ${czekaja.join("; ")}.` : "Wszystkie wymagania mają dane."}`;
+  }
+  function zetony(k, wiersze, wybrany) {
+    const liczba6 = (kolor) => wiersze.filter((w) => w.kolor === kolor).length;
+    const zeton = (kolor, opis2) => {
+      const b = el("button", { type: "button", className: `ep-zeton ${KLASY_WYNIKU[kolor] || ""}${wybrany === kolor ? " ep-zeton-aktywny" : ""}`, textContent: opis2 });
+      b.addEventListener("click", () => k.przejdz("selekcja", { ...k.opcje, kolor, kartkaDla: null }));
+      return b;
+    };
+    return el(
+      "div",
+      { className: "ep-wiersz" },
+      ...Object.entries(WYNIKI).map(([kolor, nazwa]) => zeton(kolor, `${nazwa}: ${liczba6(kolor)}`)),
+      zeton("wszyscy", `wszyscy: ${wiersze.length}`)
+    );
+  }
+  function filtrWymagan(k, wiersze, szablon, wybrane) {
+    const zeton = (id, tekst) => {
+      const b = el("button", { type: "button", className: `ep-zeton${wybrane === id ? " ep-zeton-aktywny" : ""}`, textContent: tekst });
+      b.addEventListener("click", () => k.przejdz("selekcja", { ...k.opcje, wymaganie: wybrane === id ? null : id, kartkaDla: null }));
+      return b;
+    };
+    return el("div", { className: "ep-wiersz" }, ...podsumowanieWymagan(wiersze, szablon).map((p) => zeton(p.id, `${p.opis} (brakuje ${p.brakuje + p.termin})`)));
+  }
   var selekcja = {
     id: "selekcja",
     tytul: "Selekcja",
     grupa: "Kontrola",
     widok(k) {
-      if (!k.selekcja) return el("div", { className: "ep-uwaga", textContent: "Selekcji nie udało się policzyć. Sprawdź zestaw w zakładce Reguły." });
-      const { zestaw, wiersze, kolumny } = k.selekcja;
-      return widokListy({
-        kontekst: k,
-        tytul: `Selekcja: ${zestaw.nazwa}`,
-        opis: `Zestaw reguł „${zestaw.nazwa}”. Wynik liczą klocki z zakładki Reguły: normy z budynków każdej wioski, porównania z podobnymi graczami i wyjątki. Punkty liczą tylko kryteria ze znanym wynikiem, więc brak danych nikogo nie obniża, a Pokrycie mówi, ile z nich znamy. Decyzja należy do rady. Kliknij wiersz: akta pokażą, skąd wziął się wynik.`,
-        wiersze,
-        szukajW: (g) => `${g.nick} ${g.etykieta}`,
-        sort: { klucz: "punktySelekcji", malejaco: false },
-        naWiersz: (g) => k.przejdz("akta", { id: g.id }),
-        akcje: [przycisk("Reguły", () => k.przejdz("reguly"))],
-        kolumny: [
-          kolCzlon,
-          kolGracz,
-          { klucz: "etykieta", tytul: "Propozycja", wartosc: (g) => g.etykieta, klasa: (g) => KLASY_ETYKIET[g.etykieta] || "ep-szary" },
-          { klucz: "punktySelekcji", tytul: "Punkty", wartosc: (g) => g.punktySelekcji, liczbowa: true, tlo: (g) => g.punktySelekcji },
-          kolLiczba("pokrycie", "Pokrycie %", (g) => g.pokrycie),
-          ...kolumny.map((id) => kolWezla(`w_${id}`, nazwaWezla(zestaw.wezly[id]), (g) => g.kolumny[id])),
-          { klucz: "braki", tytul: "Czego brakuje", wartosc: (g) => g.braki.length ? g.braki.join(", ") : null }
-        ]
-      });
+      if (!k.selekcja) return el("div", { className: "ep-uwaga", textContent: "Selekcji nie udało się policzyć. Otwórz panel ponownie." });
+      const { wiersze, ustawienia, szablon } = k.selekcja;
+      const wybrany = WYNIKI[k.opcje.kolor] ? k.opcje.kolor : "wszyscy";
+      const wymaganie = k.opcje.wymaganie || null;
+      const widoczni = wiersze.filter((w) => (wybrany === "wszyscy" || w.kolor === wybrany) && (!wymaganie || w.wyniki.some((r) => r.id === wymaganie && (r.stan === "brakuje" || r.stan === "termin"))));
+      const gracz = k.opcje.kartkaDla ? wiersze.find((w) => w.id === k.opcje.kartkaDla) : null;
+      const wroc = async () => {
+        await k.odswiez();
+        k.przejdz("selekcja", { ...k.opcje, kartkaDla: null });
+      };
+      return el(
+        "div",
+        { className: "ep-widok ep-widok-przewijany" },
+        el("p", { className: "ep-opis", textContent: `Szablon: ${szablon.nazwa}${szablon.termin ? `, termin ${szablon.termin}` : ""}. Wynik mówi, co gra pokazuje o graczu, a decyzja należy do rady. ${pasekDanych(k, wiersze)}` }),
+        zetony(k, wiersze, wybrany),
+        filtrWymagan(k, wiersze, szablon, wymaganie),
+        gracz ? formularzKartki(k, gracz, { poZapisie: wroc, poAnulowaniu: () => k.przejdz("selekcja", { ...k.opcje, kartkaDla: null }) }) : null,
+        widokListy({
+          kontekst: k,
+          tytul: "Selekcja",
+          wiersze: widoczni,
+          szukajW: (g) => `${g.nick} ${g.etykieta}`,
+          sort: { klucz: "porzadek", malejaco: false },
+          pusty: "Nikogo w tej grupie.",
+          naWiersz: (g) => k.przejdz("akta", { id: g.id }),
+          akcje: [przycisk("Wymagania", () => k.przejdz("wymagania")), przycisk("Mrożenia", () => k.przejdz("mrozenia"))],
+          kolumny: [
+            kolCzlon,
+            kolGracz,
+            { klucz: "porzadek", tytul: "Wynik", opis: "Czerwony: po terminie brakuje wymagania, przy którym gracz od razu nie przechodzi. Żółty: sprawa do rozmowy. Ma czas: brakuje czegoś, ale termin jeszcze nie minął. Szary: czeka na dane. Zielony: wszystko spełnione.", wartosc: (g) => g.porzadek, tekst: (g) => g.etykieta, klasa: (g) => KLASY_WYNIKU[g.kolor] },
+            { klucz: "spelnione", tytul: "Spełnia", opis: "Ile wymagań aktywnego szablonu gracz spełnia.", wartosc: (g) => g.spelnione, tekst: (g) => `${g.spelnione}/${g.wszystkie}`, liczbowa: true },
+            {
+              klucz: "kartki",
+              tytul: "Kartki",
+              opis: "Żółte kartki od rady wobec liczby, przy której gracz nie przechodzi. Plus dodaje kartkę.",
+              wartosc: (g) => g.kartki,
+              tekst: (g) => `${g.kartki}/${ustawienia.kartki.nieSpelnia}`,
+              element: (g) => {
+                const dodaj = el("button", { type: "button", className: "ep-btn", textContent: `${g.kartki}/${ustawienia.kartki.nieSpelnia} +`, title: g.wpisyKartek.map((w) => `${w.powod}: ${w.tekst} (${formatDaty(w.kiedy || w.data)}, ${w.autor || "rada"})`).join("\n") || "Dodaj żółtą kartkę" });
+                dodaj.addEventListener("click", (zdarzenie) => {
+                  zdarzenie.stopPropagation();
+                  k.przejdz("selekcja", { ...k.opcje, kartkaDla: g.id });
+                });
+                return dodaj;
+              }
+            },
+            { klucz: "naruszenia", tytul: "Mrożenia", opis: "Ślady z dziennika mrożeń bez zezwolenia. Szczegóły w zakładce Mrożenia.", wartosc: (g) => g.naruszenia, tekst: (g) => g.naruszenia ? String(g.naruszenia) : "—", klasa: (g) => g.naruszenia ? "ep-zle" : "ep-szary", liczbowa: true },
+            { klucz: "dlaczego", tytul: "Czego brakuje", opis: "Co gracz ma wobec wymagań. Pełna lista jest w aktach gracza.", wartosc: (g) => g.dlaczego.join("; "), tekst: (g) => g.dlaczego.join("; ") || "—", klasa: () => "ep-zawijaj" },
+            { klucz: "dane", tytul: "Dane sprzed", opis: "Ile godzin temu zeskanowano człon gracza.", wartosc: (g) => wiekDanych(k, g.czlon), tekst: (g) => {
+              const h = wiekDanych(k, g.czlon);
+              return h === null ? "—" : `${h} h`;
+            }, liczbowa: true }
+          ]
+        })
+      );
     }
   };
 
@@ -3685,8 +4176,8 @@ ${tabela(
     tekst: (w) => w.ocena || "brak danych",
     klasa: (w) => KLASY_OCEN[w.ocena] || "ep-szary"
   };
-  function wybor(wartosc2, opcje, zmien) {
-    const pole2 = el("select", { className: "ep-pole" }, ...opcje.map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
+  function wybor(wartosc2, opcje2, zmien) {
+    const pole2 = el("select", { className: "ep-pole" }, ...opcje2.map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
     pole2.value = wartosc2;
     pole2.addEventListener("change", () => zmien(pole2.value));
     return pole2;
@@ -3706,7 +4197,7 @@ ${tabela(
       return widokListy({
         kontekst: k,
         tytul: `Zmiany: ${PRESETY_ZMIAN[preset].nazwa}, okres ${OKRESY_ZMIAN.find(([id]) => id === okres)[1]}`,
-        opis: `Bieżący skan każdego członu porównany z jego migawką z wybranego okresu. Deff i OFF to ludność jednostek. „Bez rozwoju” dostaje gracz z pełnymi danymi w obu skanach, odstępem co najmniej ${s.dni} dni, wzrostem poniżej ${s.punkty} punktów i bez przyrostu wojska ani wiosek. „Straty” to utrata wioski albo co najmniej ${s.straty} ludności wojska. „Nowy OFF” to przyrost offu o ${s.nowyOff} ludności.`,
+        opis: `Bieżący skan każdego członu porównany z jego migawką z wybranego okresu. Deff i OFF to ludność jednostek. „Bez rozwoju” dostaje gracz z pełnymi danymi w obu skanach, odstępem co najmniej ${s.dni} dni i bez żadnego wzrostu punktów, wojska ani wiosek. „Straty” to utrata wioski albo spadek wojska o co najmniej ${s.procent}%. „Nowy OFF” to przyrost offu o co najmniej ${s.procent}%.`,
         wiersze,
         szukajW: (w) => `${w.nick} ${w.ocena || ""}`,
         sort: { klucz: "punkty", malejaco: true },
@@ -3769,7 +4260,6 @@ ${tabela(
       rozwoj: ocenRozwoj(porownanie, godziny, k.ustawienia),
       obstawyGracza: k.obstawy.cele.flatMap((c) => c.naGraczy.filter((n) => n.nick === gracz.nick).map((n) => ({ ...n, koord: c.koord, wlasciciel: c.nick, plan: c.paczek }))),
       selekcja: k.selekcja?.wiersze.find((w) => w.id === gracz.id) || null,
-      slad: k.selekcja?.slad(gracz.id) || null,
       publiczne: rankingCzlonow(k.dane.puls, k.ustawienia, "7").find((w) => w.id === gracz.id) || null,
       ruchy: ruchyCzlonow(k.dane.puls, k.ustawienia, k.slownik).filter((r) => r.id === gracz.id),
       typy: ["off", "deff", "mix"].map((typ) => [typ, wioski3.filter((w) => w.typ === typ).length])
@@ -3781,8 +4271,7 @@ ${tabela(
       `[b]Akta: [player]${gracz.nick}[/player] ([ally]${gracz.czlon}[/ally])[/b]`,
       `Punkty: ${formatLiczby(gracz.punkty)}, wioski: ${formatLiczby(gracz.wioski)}, eko głównej: ${gracz.eko || "brak danych"}`,
       `Wojsko: ${JEDNOSTKI_AKT.map((j) => `[unit]${j}[/unit] ${formatLiczby(gracz[j])}`).join(" ")}`,
-      `Selekcja: ${a.selekcja ? `${a.selekcja.etykieta}, punkty ${formatLiczby(a.selekcja.punktySelekcji)}, pokrycie ${a.selekcja.pokrycie}%` : "brak danych"}`,
-      ...a.slad ? liniaSladu(a.slad) : [],
+      `Selekcja: ${a.selekcja ? `${a.selekcja.etykieta}${a.selekcja.dlaczego.length ? `: ${a.selekcja.dlaczego.join("; ")}` : ""}` : "brak danych"}`,
       `Obstawy: ${aktywnosc2 ? `stoi ${formatLiczby(aktywnosc2.paczki)}, w drodze ${formatLiczby(aktywnosc2.paczkiWDrodze)} paczek na ${aktywnosc2.cele} wioskach, status ${aktywnosc2.status}` : "brak danych"}`,
       `Dziennik: ${s.pochwaly} pochwał, ${s.kary} kar, saldo ${formatRoznicy(s.saldo)}`
     ];
@@ -3811,7 +4300,7 @@ ${tabela(
         { className: "ep-naglowek-gracza" },
         el("h2", { textContent: gracz.nick }),
         znacznik(gracz.czlon),
-        znacznik(`selekcja: ${a.selekcja?.etykieta || "brak danych"}`, KLASY_ETYKIET[a.selekcja?.etykieta] || "ep-szary"),
+        znacznik(`selekcja: ${a.selekcja?.etykieta || "brak danych"}`, KLASY_WYNIKU[a.selekcja?.kolor] || "ep-szary"),
         znacznik(`saldo ${formatRoznicy(a.saldo.saldo)}`, klasaRoznicy(a.saldo.saldo)),
         el("span", { className: "ep-odstep" }),
         przycisk("Inny gracz", () => k.przejdz("akta")),
@@ -3831,13 +4320,41 @@ ${tabela(
       pole2
     );
   }
-  function kryteriaIObstawy(a) {
+  var KLASY_STANU = { spelnia: "ep-dobrze", brakuje: "ep-zle", termin: "ep-typ-mix", dane: "ep-szary", wstrzymane: "ep-szary", pominiete: "ep-szary" };
+  var KOLEJNOSC_STANOW = ["brakuje", "termin", "dane", "wstrzymane", "pominiete", "spelnia"];
+  function kartaWymagan(k, a) {
+    const { selekcja: s } = a;
+    const szablon = k.selekcja.szablon;
+    const tabela2 = stworzTabele({
+      sort: { klucz: "stan", malejaco: false },
+      kolumny: [
+        { klucz: "wymog", tytul: "Wymaganie", wartosc: (w) => w.wymog, klasa: () => "ep-zawijaj" },
+        { klucz: "ma", tytul: "Ma", wartosc: (w) => w.ma || "—", klasa: () => "ep-zawijaj" },
+        { klucz: "stan", tytul: "Stan", wartosc: (w) => KOLEJNOSC_STANOW.indexOf(w.stan), tekst: (w) => `${STANY[w.stan]}${w.p ? `: ${w.p}` : ""}`, klasa: (w) => KLASY_STANU[w.stan] }
+      ]
+    });
+    tabela2.pokaz(s.wyniki);
+    const pole2 = el("textarea", { className: "ep-bb", readOnly: true, rows: 6, hidden: true });
+    const kopiuj = przycisk("Przypomnienie", async () => {
+      pole2.value = przypomnienie(s, szablon);
+      pole2.hidden = false;
+      pole2.select();
+      try {
+        await navigator.clipboard.writeText(pole2.value);
+        k.komunikat("Skopiowano przypomnienie.");
+      } catch {
+        k.komunikat("Zaznaczono tekst. Skopiuj go przez Ctrl+C.");
+      }
+    });
+    return sekcja2(`Wymagania: ${szablon.nazwa}`, tabela2.element, el("div", { className: "ep-wiersz", style: "margin-top:8px" }, kopiuj), pole2);
+  }
+  function kryteriaIObstawy(k, a) {
     const { aktywnosc: aktywnosc2 } = a;
     const statusKlasa = { wysyła: "ep-dobrze", "w drodze": "ep-typ-deff", ignoruje: "ep-zle", front: "ep-typ-off" }[aktywnosc2?.status] || "ep-szary";
     return el(
       "div",
       { className: "ep-sekcje" },
-      a.slad ? sekcja2("Selekcja: skąd ten wynik", drzewoSladu(a.slad)) : null,
+      a.selekcja ? kartaWymagan(k, a) : null,
       sekcja2(
         "Obstawy",
         el(
@@ -3960,6 +4477,7 @@ ${tabela(
     return sekcja2("Wioski", tabela2.element);
   }
   function kartaWpisu(k, wpis) {
+    const kartka = wpis.typ === "kartka";
     const usun = el("button", { type: "button", className: "ep-usun", textContent: "usuń" });
     usun.addEventListener("click", async () => {
       if (usun.textContent !== "na pewno?") {
@@ -3975,7 +4493,8 @@ ${tabela(
       el("span", {}, znacznik(`${TYPY[wpis.typ]} ${formatRoznicy(wpis.punkty)}`, { pochwala: "ep-dobrze", kara: "ep-zle" }[wpis.typ] || "ep-szary"), ` ${wpis.powod}`),
       el("span", { className: "ep-wpis-meta", textContent: `${formatDaty(wpis.data)}${wpis.autor ? `, ${wpis.autor}` : ""}` }),
       usun,
-      wpis.tekst ? el("div", { className: "ep-wpis-tresc", textContent: wpis.tekst }) : null,
+      kartka ? el("div", { className: "ep-wpis-tresc", textContent: `Za co: ${wpis.powod}. Kiedy: ${formatDaty(wpis.kiedy || wpis.data)}.` }) : null,
+      wpis.tekst ? el("div", { className: "ep-wpis-tresc", textContent: kartka ? `Dlaczego: ${wpis.tekst}` : wpis.tekst }) : null,
       wpis.dowod ? el("div", { className: "ep-wpis-dowod", textContent: `Dowód: ${wpis.dowod}` }) : null
     );
   }
@@ -3987,7 +4506,7 @@ ${tabela(
     );
   }
   function formularzWpisu(k, a) {
-    const typ = el("select", { className: "ep-pole" }, ...Object.entries(TYPY).map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
+    const typ = el("select", { className: "ep-pole" }, ...Object.entries(TYPY).filter(([id]) => id !== "kartka").map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
     const powod = el("select", { className: "ep-pole" }, ...POWODY.map((p) => el("option", { value: p, textContent: p })));
     const punkty = el("input", { type: "number", className: "ep-pole", value: PUNKTY_DOMYSLNE.notatka });
     const tekst = el("textarea", { className: "ep-bb", rows: 2, placeholder: "Treść wpisu dla rady" });
@@ -4060,13 +4579,16 @@ ${tabela(
         "div",
         { className: "ep-widok ep-widok-przewijany" },
         naglowek2(k, a),
-        kryteriaIObstawy(a),
+        kryteriaIObstawy(k, a),
         obstawyGracza(a),
         wojsko(a),
         publiczne(a),
         historia(a),
         wioski(a),
-        sekcja2("Wpisy rady", formularzWpisu(k, a), el("div", { style: "height:10px" }), listaWpisow(k, a.wpisy, "Brak wpisów o tym graczu."))
+        sekcja2("Wpisy rady", k.opcje.kartka ? formularzKartki(k, a.gracz, { poZapisie: async () => {
+          await k.odswiez();
+          k.przejdz("akta", { id: a.gracz.id });
+        }, poAnulowaniu: () => k.przejdz("akta", { id: a.gracz.id }) }) : przycisk("Żółta kartka", () => k.przejdz("akta", { id: a.gracz.id, kartka: true })), formularzWpisu(k, a), el("div", { style: "height:10px" }), listaWpisow(k, a.wpisy, "Brak wpisów o tym graczu."))
       );
     }
   };
@@ -4145,7 +4667,7 @@ ${tabela(
   };
 
   // src/rdzen/parsery.js
-  function liczba5(komorka) {
+  function liczba4(komorka) {
     return komorka ? Number(komorka.textContent.replace(/\D/g, "")) || 0 : 0;
   }
   function czytajGraczy(strona) {
@@ -4177,7 +4699,7 @@ ${tabela(
       nazwa: opis2[1].trim(),
       x: Number(opis2[2]),
       y: Number(opis2[3]),
-      punkty: liczba5(wiersz.cells[1])
+      punkty: liczba4(wiersz.cells[1])
     };
   }
   function czytajTabele(strona, klucz2) {
@@ -4191,13 +4713,13 @@ ${tabela(
       const wioska = czytajWioske(wiersz);
       if (!wioska) continue;
       const wartosci = {};
-      for (const { nazwa, indeks } of kolumny) wartosci[nazwa] = liczba5(wiersz.cells[indeks]);
+      for (const { nazwa, indeks } of kolumny) wartosci[nazwa] = liczba4(wiersz.cells[indeks]);
       if (klucz2 === "defense") {
         const drugi = tabela2.rows[i + 1];
         if (!drugi || !/w drodze/i.test(drugi.cells[0].textContent)) return null;
         const wDrodze2 = {};
         for (const { nazwa, indeks } of kolumny) {
-          if (nazwa in JEDNOSTKI) wDrodze2[nazwa] = liczba5(drugi.cells[indeks - 2]);
+          if (nazwa in JEDNOSTKI) wDrodze2[nazwa] = liczba4(drugi.cells[indeks - 2]);
         }
         wioski3.push({ ...wioska, wWiosce: wartosci, wDrodze: wDrodze2 });
         i += 1;
@@ -4351,10 +4873,8 @@ ${tabela(
     const paczkaMiecz = wejscie(u.paczka.sword);
     const paczkaCk = wejscie(u.paczka.heavy);
     const stagnacjaDni = wejscie(u.stagnacja.dni);
-    const stagnacjaPunkty = wejscie(u.stagnacja.punkty);
-    const stagnacjaStraty = wejscie(u.stagnacja.straty);
-    const stagnacjaOff = wejscie(u.stagnacja.nowyOff);
-    const stagnacjaWalka = wejscie(u.stagnacja.walka);
+    const stagnacjaProcent = wejscie(u.stagnacja.procent);
+    const zwiadNaPaczke = wejscie(u.zwiadNaPaczke);
     const blokadaDni = wejscie(u.blokadaDni);
     const pochwalaUdzial = wejscie(u.pochwalaUdzial);
     const prosbaTemat = wejscie(u.prosba.temat, "text");
@@ -4372,13 +4892,8 @@ ${tabela(
         kiszeniePaczek: Number(kiszeniePaczek.value),
         forumObstaw: forumObstaw.value.trim(),
         paczka: { spear: Number(paczkaPik.value), sword: Number(paczkaMiecz.value), heavy: Number(paczkaCk.value) },
-        stagnacja: {
-          dni: Number(stagnacjaDni.value),
-          punkty: Number(stagnacjaPunkty.value),
-          straty: Number(stagnacjaStraty.value),
-          nowyOff: Number(stagnacjaOff.value),
-          walka: Number(stagnacjaWalka.value)
-        },
+        stagnacja: { dni: Number(stagnacjaDni.value), procent: Number(stagnacjaProcent.value) },
+        zwiadNaPaczke: Number(zwiadNaPaczke.value),
         blokadaDni: Number(blokadaDni.value),
         pochwalaUdzial: Number(pochwalaUdzial.value),
         prosba: { temat: prosbaTemat.value.trim() || PROSBA_DOMYSLNA.temat, tresc: prosbaTresc.value.trim() || PROSBA_DOMYSLNA.tresc },
@@ -4406,11 +4921,9 @@ ${tabela(
         pole("1 paczka: piki", paczkaPik),
         pole("1 paczka: miecze", paczkaMiecz),
         pole("1 paczka: CK", paczkaCk),
-        pole("Bez rozwoju: minimalny odstęp skanów (dni)", stagnacjaDni),
-        pole("Bez rozwoju: wzrost punktów poniżej", stagnacjaPunkty),
-        pole("Straty: ubytek ludności wojska od", stagnacjaStraty),
-        pole("Nowy OFF: przyrost ludności offu od", stagnacjaOff),
-        pole("Walczy: nowych pokonanych (RA + RO + RW) od", stagnacjaWalka),
+        pole("Zwiad na paczkę", zwiadNaPaczke),
+        pole("Ocena rozwoju: minimalny odstęp (dni)", stagnacjaDni),
+        pole("Straty i nowy OFF: zmiana wojska od (%)", stagnacjaProcent),
         pole("Blokada wsparcia po dołączeniu (dni)", blokadaDni),
         pole("Pochwała za obstawy od udziału (%)", pochwalaUdzial)
       ),
@@ -4655,6 +5168,145 @@ ${tabela(
     }
   };
 
+  // src/moduly/mrozenia.js
+  var naPole2 = (data) => new Date(data.getTime() - data.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  var zPola = (wartosc2) => wartosc2 ? new Date(wartosc2).toISOString() : null;
+  var KLASY2 = { "do oceny": "ep-wynik-zolty", naruszenie: "ep-wynik-czerwony", zezwolono: "ep-wynik-zielony", falszywy: "ep-wynik-szary" };
+  var STANY_WPISU = { "do oceny": "do oceny", ...DECYZJE };
+  function stanMrozenia(m, teraz2) {
+    if (!trwaOd(m, teraz2)) return "zaplanowane";
+    return skonczone(m, teraz2) ? "zakończone" : "trwa";
+  }
+  var mrozenia = {
+    id: "mrozenia",
+    tytul: "Mrożenia",
+    grupa: "Kontrola",
+    widok(k) {
+      const { mrozenia: lista } = ustawieniaSelekcji(k.dane);
+      const teraz2 = Date.now();
+      const autor = window.game_data?.player?.name || null;
+      async function zmien(dzialanie, komunikat) {
+        const dane2 = wczytajDane(k.swiat);
+        const ustawienia = ustawieniaSelekcji(dane2);
+        dzialanie(ustawienia.mrozenia, dane2);
+        dane2.selekcja = { ...ustawienia, zmieniono: (/* @__PURE__ */ new Date()).toISOString(), autor };
+        zapiszDane(k.swiat, dane2);
+        await k.odswiez();
+        k.przejdz("mrozenia");
+        if (komunikat) k.komunikat(komunikat);
+      }
+      function formularzNowego() {
+        const rodzaj = el("select", { className: "ep-pole" }, ...Object.entries(RODZAJE_MROZEN).map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
+        const od = el("input", { type: "datetime-local", className: "ep-pole", value: naPole2(/* @__PURE__ */ new Date()) });
+        const koniec = el("input", { type: "datetime-local", className: "ep-pole" });
+        const czlon = el("select", { className: "ep-pole" }, el("option", { value: "", textContent: "Wszystkie człony" }), ...k.ustawienia.czlony.map((c) => el("option", { value: c, textContent: c })));
+        const notatka = el("input", { className: "ep-pole", placeholder: "Powód albo treść rozkazu" });
+        const dodaj = przycisk("Dodaj mrożenie", () => zmien((mrozeniaLista) => {
+          mrozeniaLista.push({
+            id: noweId(),
+            rodzaj: rodzaj.value,
+            od: zPola(od.value) || (/* @__PURE__ */ new Date()).toISOString(),
+            do: zPola(koniec.value),
+            czlon: czlon.value || null,
+            notatka: notatka.value.trim(),
+            wyjatki: [],
+            autor
+          });
+        }, "Dodano mrożenie."), "ep-glowny");
+        return el(
+          "section",
+          { className: "ep-sekcja" },
+          el("h3", {}, "Nowe mrożenie ", info("Od tej chwili panel zapisuje ślady: przejęcia z pliku gry z dokładnym czasem, wojsko OFF i grubasy w drodze ze skanów i nowych pokonanych w ataku z publicznego rankingu. Mrożenie grubasów wstrzymuje wymaganie Liczba wiosek.")),
+          el("div", { className: "ep-wiersz" }, rodzaj, el("label", {}, "Od ", od), el("label", {}, "Do ", koniec), czlon, notatka, dodaj)
+        );
+      }
+      function formularzWyjatku(m) {
+        const nick = el("input", { className: "ep-pole", placeholder: "Nick gracza" });
+        nick.setAttribute("list", `ep-gracze-${m.id}`);
+        const lista2 = el("datalist", { id: `ep-gracze-${m.id}` }, ...k.model.gracze.map((g) => el("option", { value: g.nick })));
+        const koniec = el("input", { type: "datetime-local", className: "ep-pole" });
+        const powod = el("input", { className: "ep-pole", placeholder: "Na co zezwolono" });
+        const dodaj = przycisk("Dodaj zezwolenie", () => {
+          const gracz = k.model.gracze.find((g) => g.nick === nick.value.trim());
+          if (!gracz) {
+            k.komunikat("Nie ma takiego gracza w danych.");
+            return void 0;
+          }
+          return zmien((mrozeniaLista) => {
+            mrozeniaLista.find((x) => x.id === m.id).wyjatki.push({ idGracza: gracz.id, nick: gracz.nick, do: zPola(koniec.value), powod: powod.value.trim(), autor });
+          }, "Dodano zezwolenie.");
+        });
+        return el("div", { className: "ep-wiersz" }, nick, lista2, el("label", {}, "Do ", koniec), powod, dodaj);
+      }
+      function kartaMrozenia(m) {
+        const stan = stanMrozenia(m, teraz2);
+        const zakres = `${formatDaty(m.od)}${m.do ? ` do ${formatDaty(m.do)}` : ""}, ${m.czlon || "wszystkie człony"}`;
+        return el(
+          "section",
+          { className: "ep-sekcja" },
+          el(
+            "div",
+            { className: "ep-wiersz" },
+            el("b", { textContent: RODZAJE_MROZEN[m.rodzaj] }),
+            el("span", { className: stan === "trwa" ? "ep-wynik-czerwony" : "ep-szary", textContent: stan }),
+            el("span", { textContent: zakres }),
+            m.notatka ? el("span", { className: "ep-szary", textContent: m.notatka }) : null,
+            el("span", { className: "ep-odstep" }),
+            stan === "zakończone" ? null : przycisk("Zakończ", () => zmien((mrozeniaLista) => {
+              mrozeniaLista.find((x) => x.id === m.id).do = (/* @__PURE__ */ new Date()).toISOString();
+            }, "Zakończono mrożenie. Wpisy zostają w dzienniku."))
+          ),
+          ...m.wyjatki.map((w, numer) => el(
+            "div",
+            { className: "ep-wiersz" },
+            `Zezwolenie: ${w.nick}${w.do ? ` do ${formatDaty(w.do)}` : ""}${w.powod ? `, ${w.powod}` : ""}`,
+            przycisk("Cofnij", () => zmien((mrozeniaLista) => {
+              mrozeniaLista.find((x) => x.id === m.id).wyjatki.splice(numer, 1);
+            }))
+          )),
+          stan === "zakończone" ? null : formularzWyjatku(m)
+        );
+      }
+      const decyzja = (klucz2, wartosc2, tekst) => {
+        const b = przycisk(tekst, () => zmien((_, dane2) => decyzjaNaruszenia(dane2, klucz2, wartosc2, autor)));
+        b.addEventListener("click", (zdarzenie) => zdarzenie.stopPropagation());
+        return b;
+      };
+      const wpisy = wpisyNaruszen(k.dane, lista);
+      return el(
+        "div",
+        { className: "ep-widok ep-widok-przewijany" },
+        el("p", { className: "ep-opis", textContent: "Mrożenie to zakaz od danej chwili. Kto ma zezwolenie, nie dostaje wpisu. Skan pokazuje też wojsko wracające i wysłane przed startem, więc wpis ze skanu to ślad do oceny, a nie dowód. Atak bez zabitych na pustą wioskę nie zmienia rankingu i widać go tylko w skanie, gdy wojsko jest w drodze." }),
+        formularzNowego(),
+        ...lista.map(kartaMrozenia),
+        widokListy({
+          kontekst: k,
+          tytul: "Dziennik mrożeń",
+          wiersze: wpisy,
+          szukajW: (w) => `${w.nick} ${w.opis}`,
+          sort: { klucz: "kiedy", malejaco: true },
+          pusty: "Brak śladów.",
+          naWiersz: (w) => k.przejdz("akta", { id: w.idGracza }),
+          kolumny: [
+            kolData("kiedy", "Kiedy", (w) => w.kiedy),
+            kolCzlon,
+            kolGracz,
+            { klucz: "rodzaj", tytul: "Mrożenie", wartosc: (w) => w.rodzaj === "off" ? "OFF" : "Grubasy" },
+            { klucz: "opis", tytul: "Co wykryto", wartosc: (w) => w.opis, klasa: () => "ep-zawijaj" },
+            { klucz: "zrodlo", tytul: "Skąd", wartosc: (w) => ZRODLA_NARUSZEN[w.zrodlo], klasa: () => "ep-zawijaj" },
+            { klucz: "stan", tytul: "Stan", wartosc: (w) => STANY_WPISU[w.stan], klasa: (w) => KLASY2[w.stan] },
+            {
+              klucz: "akcje",
+              tytul: "Decyzja",
+              wartosc: () => "",
+              element: (w) => w.decyzja ? decyzja(w.klucz, null, "Cofnij decyzję") : el("span", { className: "ep-wiersz" }, decyzja(w.klucz, "zezwolono", "Zezwolenie"), decyzja(w.klucz, "naruszenie", "Naruszenie"), decyzja(w.klucz, "falszywy", "Fałszywy alarm"))
+            }
+          ]
+        })
+      );
+    }
+  };
+
   // src/moduly/obstawy.js
   var KLASY_STRAT = { "nie stoi": "ep-zle", "stoi mniej": "ep-zle", "bez strat": "ep-dobrze", nowy: "ep-typ-deff" };
   function opisZrodla(cel) {
@@ -4768,9 +5420,9 @@ ${tabela(
       tabela2.element
     );
   }
-  async function naForum2(k, opcje) {
+  async function naForum2(k, opcje2) {
     try {
-      return opisAktualizacji(await aktualizujPost(k.swiat, opcje));
+      return opisAktualizacji(await aktualizujPost(k.swiat, opcje2));
     } catch (blad) {
       return `Zapisano plan, ale nie forum: ${blad.message}`;
     }
@@ -4805,6 +5457,16 @@ ${tabela(
     });
     odGraczy.pokaz(cel.naGraczy);
     const poleBB = el("textarea", { className: "ep-bb", readOnly: true, rows: 8, hidden: true });
+    const pola = polaEdycjiObstawy(k.dane.plan[cel.koord], { brakuje: cel.brakuje, wymaganyZwiad: Math.ceil(cel.paczek * k.ustawienia.zwiadNaPaczke), klasaPola: "ep-pole ep-klocek-waga" });
+    const zapiszCel = przycisk("Zapisz i zaktualizuj forum", async () => {
+      zapiszCel.disabled = true;
+      zmienCel(k.swiat, cel.koord, pola.wartosci());
+      const forum = await naForum2(k, { koordy: [cel.koord] });
+      await k.odswiez();
+      k.przejdz("obstawy", { cel: cel.koord });
+      k.komunikat(forum);
+    }, "ep-glowny");
+    const edycja = el("div", { className: "ep-wiersz" }, ...pola.elementy, zapiszCel);
     const tabela2 = stworzTabele({
       sort: { klucz: "paczki", malejaco: true },
       pusty: cel.widoczne ? "Nikt nie stoi w tej wiosce." : "Gra nie pokazała wsparcia tej wioski. Uruchom skan obstaw z konta, które je widzi.",
@@ -4837,7 +5499,8 @@ ${tabela(
       "section",
       { className: "ep-sekcja ep-szczegoly" },
       el("div", { className: "ep-wiersz" }, el("h3", { textContent: `${cel.koord}: ${cel.nick}` }), el("span", { className: "ep-odstep" }), usun, przycisk("Zamknij", () => k.przejdz("obstawy"))),
-      el("p", { className: "ep-opis", textContent: `Stoi ${paczkiTekst(cel.stoi)} z ${cel.paczek} paczek, brakuje ${paczkiTekst(cel.brakuje)}. ${opisZrodla(cel)}.` }),
+      edycja,
+      el("p", { className: "ep-opis", textContent: `Stoi ${paczkiTekst(cel.stoi)} z ${cel.paczek} paczek, brakuje ${paczkiTekst(cel.brakuje)}. Zwiad: stoi ${formatLiczby(cel.zwiad.stoi)}, w drodze ${formatLiczby(cel.zwiad.wDrodze)} z ${formatLiczby(cel.zwiad.wymagany)}, brakuje ${formatLiczby(cel.zwiad.brakuje)}. ${opisZrodla(cel)}.` }),
       el("div", { className: "ep-wiersz" }, el("h4", { className: "ep-podtytul", textContent: "Paczki od graczy" }), el("span", { className: "ep-odstep" }), przycisk("BB-kody: kto ile paczek", () => kopiujBB(k, poleBB, bbPaczekWioski(cel, cel.postep, cel.naGraczy)))),
       odGraczy.element,
       poleBB,
@@ -4950,6 +5613,7 @@ ${tabela(
             { ...kolLiczba("stoi", "Gotowe", (c) => c.stoi), klasa: () => "ep-dobrze" },
             { ...kolLiczba("droga", "W drodze", (c) => c.postep.wDrodze), klasa: () => "ep-typ-deff" },
             { ...kolLiczba("brakuje", "Brakuje", (c) => c.brakuje), klasa: (c) => c.brakuje ? "ep-zle" : "ep-dobrze" },
+            { ...kolLiczba("zwiad", "Brak zwiadu", (c) => c.zwiad.brakuje), klasa: (c) => c.zwiad.brakuje ? "ep-zle" : "ep-dobrze" },
             {
               klucz: "postep",
               tytul: "Postęp",
@@ -4976,15 +5640,15 @@ ${tabela(
   };
 
   // src/moduly/przeglad.js
-  var DOBA3 = 864e5;
+  var DOBA4 = 864e5;
   function statusCzlonu(czlon) {
     if (!czlon.kompletny) return "niekompletny";
     const godziny = (Date.now() - new Date(czlon.data).getTime()) / 36e5;
     return godziny > STARE_DANE_H ? "stary" : "aktualny";
   }
-  function karta(liczba7, opis2, { alarm = false, akcja } = {}) {
+  function karta(liczba6, opis2, { alarm = false, akcja } = {}) {
     const tresc2 = [
-      el("div", { className: "ep-karta-liczba", textContent: formatLiczby(liczba7) }),
+      el("div", { className: "ep-karta-liczba", textContent: formatLiczby(liczba6) }),
       el("div", { className: "ep-karta-opis", textContent: opis2 })
     ];
     const klasa = `ep-karta${alarm ? " ep-karta-alarm" : ""}`;
@@ -5000,12 +5664,13 @@ ${tabela(
       const { model } = k;
       const braki = model.gracze.filter((g) => g.braki.length).length;
       const kiszenie2 = model.wioski.filter((w) => w.kiszenie).length;
-      const doWyrzucenia = (k.selekcja?.wiersze || []).filter((g) => g.etykieta === "do wyrzucenia").length;
+      const nieSpelnia = (k.selekcja?.wiersze || []).filter((g) => g.kolor === "czerwony").length;
+      const doRozmowy = (k.selekcja?.wiersze || []).filter((g) => g.kolor === "zolty").length;
       const ignoruje = k.obstawy.aktywnosc.filter((a) => a.status === "ignoruje").length;
       const bezRozwoju = porownajCzlony(k.dane, model, k.ustawienia, "7").filter((w) => w.ocena === "bez rozwoju").length;
       const bezRuchu = rankingCzlonow(k.dane.puls, k.ustawienia, "7").filter((w) => w.ocena === "bez ruchu").length;
-      const ruchy7 = ruchyCzlonow(k.dane.puls, k.ustawienia).filter((r) => Date.now() - new Date(r.doDaty).getTime() <= 7 * DOBA3).length;
-      const wpisy7 = aktywneWpisy(k.dane).filter((w) => Date.now() - new Date(w.data).getTime() <= 7 * DOBA3).length;
+      const ruchy7 = ruchyCzlonow(k.dane.puls, k.ustawienia).filter((r) => Date.now() - new Date(r.doDaty).getTime() <= 7 * DOBA4).length;
+      const wpisy7 = aktywneWpisy(k.dane).filter((w) => Date.now() - new Date(w.data).getTime() <= 7 * DOBA4).length;
       const straty = k.przejecia ? k.przejecia.filter((p) => p.ocena.startsWith("strata")).length : null;
       const doSprawdzenia = k.przejecia ? k.przejecia.filter((p) => p.ocena === "obce plemię" || p.ocena === "wewnętrzne").length : null;
       const tabela2 = stworzTabele({
@@ -5034,7 +5699,8 @@ ${tabela(
           karta(model.wioski.length, "wiosek", { akcja: () => k.przejdz("wioski") }),
           karta(braki, "bez pełnego dostępu", { alarm: braki > 0, akcja: () => k.przejdz("selekcja") }),
           karta(kiszenie2, "wiosek: możliwe kiszenie", { alarm: kiszenie2 > 0, akcja: () => k.przejdz("kiszenie") }),
-          karta(doWyrzucenia, "do wyrzucenia wg selekcji", { alarm: doWyrzucenia > 0, akcja: () => k.przejdz("selekcja") }),
+          karta(nieSpelnia, "nie przechodzi", { alarm: nieSpelnia > 0, akcja: () => k.przejdz("selekcja", { kolor: "czerwony" }) }),
+          karta(doRozmowy, "do rozmowy", { alarm: doRozmowy > 0, akcja: () => k.przejdz("selekcja", { kolor: "zolty" }) }),
           karta(ignoruje, "ignoruje obstawy", { alarm: ignoruje > 0, akcja: () => k.przejdz("aktywnosc") }),
           karta(bezRozwoju, "bez rozwoju od 7 dni", { alarm: bezRozwoju > 0, akcja: () => k.przejdz("zmiany", { okres: "7", preset: "bezRozwoju" }) }),
           karta(bezRuchu, "bez ruchu: punkty, wioski, walka", { alarm: bezRuchu > 0, akcja: () => k.przejdz("ranking", { okres: "7", preset: "bezRuchu" }) }),
@@ -5050,7 +5716,7 @@ ${tabela(
 
   // src/moduly/prosby.js
   var edycje = /* @__PURE__ */ new Map();
-  var KLASY_WYNIKU = { wysłano: "ep-dobrze", błąd: "ep-zle", CAPTCHA: "ep-zle", nieznany: "ep-typ-mix", zatrzymano: "ep-szary" };
+  var KLASY_WYNIKU2 = { wysłano: "ep-dobrze", błąd: "ep-zle", CAPTCHA: "ep-zle", nieznany: "ep-typ-mix", zatrzymano: "ep-szary" };
   var zEdycja = (p) => ({ ...p, ...edycje.get(p.klucz) || {} });
   async function wyslijJedna2(k, p) {
     let r;
@@ -5141,7 +5807,7 @@ ${tabela(
       "section",
       { className: "ep-sekcja" },
       el("h3", { textContent: "Wysyłka do wszystkich" }),
-      el("p", { className: "ep-opis", textContent: `Po kolei do każdego gotowego gracza, z jego liczbą paczek do dosłania, co ${u.odstepS} s. Pomija graczy ze wsparciem w drodze, wiersze bez aktualnych danych (odczyt starszy niż ${u.maksWiekH} h) i poproszonych w ciągu ${u.blokadaH} h. Zatrzymuje się przy CAPTCHA i każdej nierozpoznanej odpowiedzi, bez ponawiania. Rozpoznanie sukcesu jest niesprawdzone w grze; pierwszy test to jedna wiadomość do własnego konta rady.` }),
+      el("p", { className: "ep-opis", textContent: `Po kolei do każdego gotowego gracza, z jego liczbą paczek do dosłania, co ${u.odstepS} s. Pomija graczy ze wsparciem w drodze, wiersze bez aktualnych danych (odczyt starszy niż ${u.maksWiekH} h) i poproszonych w ciągu ${u.blokadaH} h. Zatrzymuje się przy CAPTCHA i każdej nierozpoznanej odpowiedzi, bez ponawiania.` }),
       el("div", { className: "ep-wiersz" }, doWszystkich, stopBtn, el("span", { className: "ep-licznik", textContent: `gotowe: ${gotowe.length}, pominięte: ${prosby2.length - gotowe.length}` })),
       opis2,
       pasek
@@ -5204,7 +5870,7 @@ ${tabela(
           kolWioska,
           kolLiczba("paczki", "Paczki", (w) => w.paczki),
           { klucz: "powod", tytul: "Powód", wartosc: (w) => w.powod || "—" },
-          { klucz: "wynik", tytul: "Wynik", wartosc: (w) => w.wynik, klasa: (w) => KLASY_WYNIKU[w.wynik] || "ep-szary" },
+          { klucz: "wynik", tytul: "Wynik", wartosc: (w) => w.wynik, klasa: (w) => KLASY_WYNIKU2[w.wynik] || "ep-szary" },
           { klucz: "szczegoly", tytul: "Szczegóły", wartosc: (w) => w.szczegoly || "" },
           { klucz: "autor", tytul: "Kto", wartosc: (w) => w.autor || "—" }
         ]
@@ -5237,8 +5903,8 @@ ${tabela(
   // src/rdzen/przejecia.js
   function czytajPrzejecia(tekst) {
     return tekst.split("\n").map((l) => l.trim()).filter(Boolean).map((linia) => {
-      const [idWioski, czas, nowy, stary] = linia.split(",");
-      return { idWioski, czas: Number(czas) * 1e3, nowy, stary };
+      const [idWioski, czas2, nowy, stary] = linia.split(",");
+      return { idWioski, czas: Number(czas2) * 1e3, nowy, stary };
     }).filter((p) => p.idWioski && Number.isFinite(p.czas));
   }
   function ocena(nasiNowy, nasiStary, plemieStarego, plemieNowego, stary, u) {
@@ -5292,8 +5958,8 @@ ${tabela(
 
   // src/moduly/przejecia.js
   var OKRESY2 = [["1", "24 godziny"], ["3", "3 dni"], [String(PRZEJECIA_DNI), `${PRZEJECIA_DNI} dni`]];
-  function wybor2(wartosc2, opcje, zmien) {
-    const pole2 = el("select", { className: "ep-pole" }, ...opcje.map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
+  function wybor2(wartosc2, opcje2, zmien) {
+    const pole2 = el("select", { className: "ep-pole" }, ...opcje2.map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
     pole2.value = wartosc2;
     pole2.addEventListener("change", () => zmien(pole2.value));
     return pole2;
@@ -5348,7 +6014,7 @@ ${tabela(
 
   // src/moduly/ranking.js
   var OKRESY3 = OKRESY_ZMIAN.filter(([id]) => id !== "poprzedni");
-  var KLASY2 = { walczy: "ep-dobrze", "rozwija się": "ep-dobrze", "bez ruchu": "ep-zle", "traci wioski": "ep-typ-mix" };
+  var KLASY3 = { walczy: "ep-dobrze", "rozwija się": "ep-dobrze", "bez ruchu": "ep-zle", "traci wioski": "ep-typ-mix" };
   var ranking3 = {
     id: "ranking",
     tytul: "Ranking",
@@ -5365,7 +6031,7 @@ ${tabela(
       return widokListy({
         kontekst: k,
         tytul: `Ranking: ${PRESETY_RANKINGU[preset].nazwa}, okres ${OKRESY3.find(([id]) => id === okres)[1]}`,
-        opis: `Wszyscy z naszych członów, także bez skanu i bez dostępu: publiczne punkty, wioski oraz pokonani w ataku (RA), obronie (RO) i wsparciu (RW). „Walczy” to co najmniej ${s.walka} nowych pokonanych, „rozwija się” to ${s.punkty} punktów albo nowa wioska, a „bez ruchu” to nic z tego przez co najmniej ${s.dni} dni. Różnice ruszają od drugiego dnia migawek; gdy historia jest krótsza niż okres, porównanie idzie do najstarszej migawki.`,
+        opis: `Wszyscy z naszych członów, także bez skanu i bez dostępu: publiczne punkty, wioski oraz pokonani w ataku (RA), obronie (RO) i wsparciu (RW). „Walczy” to nowi pokonani na poziomie co najmniej mediany członu, „rozwija się” to jakikolwiek przyrost punktów albo nowa wioska, a „bez ruchu” to nic z tego przez co najmniej ${s.dni} dni. Różnice ruszają od drugiego dnia migawek; gdy historia jest krótsza niż okres, porównanie idzie do najstarszej migawki.`,
         wiersze,
         szukajW: (w) => `${w.nick} ${w.ocena || ""}`,
         sort: { klucz: "walka", malejaco: true },
@@ -5388,7 +6054,7 @@ ${tabela(
           kolLiczba("rwTeraz", "RW", (w) => w.rwTeraz),
           kolRoznica("rw", "RW +", (w) => w.rw),
           kolRoznica("walka", "Razem +", (w) => w.walka),
-          { klucz: "ocena", tytul: "Ocena", wartosc: (w) => w.ocena, tekst: (w) => w.ocena || "brak danych", klasa: (w) => KLASY2[w.ocena] || "ep-szary" },
+          { klucz: "ocena", tytul: "Ocena", wartosc: (w) => w.ocena, tekst: (w) => w.ocena || "brak danych", klasa: (w) => KLASY3[w.ocena] || "ep-szary" },
           { klucz: "uwaga", tytul: "Uwaga", wartosc: (w) => w.nowy ? "nowy w członach" : null, klasa: () => "ep-szary" },
           kolData("dataBazowa", "Porównano z", (w) => w.dataBazowa)
         ]
@@ -5396,444 +6062,8 @@ ${tabela(
     }
   };
 
-  // src/rdzen/regulyDomyslne.js
-  var ID_DOMYSLNEGO = "domyslny";
-  function zestawDomyslny() {
-    const wezly = {};
-    const dodaj = (id, typ, reszta = {}) => {
-      wezly[id] = { typ, wejscia: [], ...reszta };
-      return id;
-    };
-    const pole2 = (id, poleGry, reszta = {}) => dodaj(id, "zrodlo", { pole: poleGry, okres: "okres", ...reszta });
-    const grupa = (id, wejscie2, zakres, procent) => dodaj(id, "grupa", { grupa: zakres, procent, wejscia: [wejscie2] });
-    const stala = (id, wartosc2) => dodaj(id, "stala", { wartosc: wartosc2 });
-    const porownaj = (id, a, b, reszta = {}) => dodaj(id, "porownanie", { operator: ">=", mnoznik: 1, dodaj: 0, wejscia: [a, b], ...reszta });
-    const logika = (id, operator, wejscia, reszta = {}) => dodaj(id, "logika", { operator, wejscia, ...reszta });
-    const kryterium = { kolumna: true };
-    pole2("walkaDelta", "walka.delta", { nazwa: "Nowi pokonani" });
-    grupa("walkaCzlon", "walkaDelta", "czlon", 50);
-    porownaj("walkaMediana", "walkaDelta", "walkaCzlon", { nazwa: "Co najmniej mediana członu" });
-    porownaj("walkaJest", "walkaDelta", stala("walkaZero", 1), { nazwa: "Ktokolwiek pokonany" });
-    logika("walczy", "i", ["walkaMediana", "walkaJest"], { nazwa: "Walczy" });
-    pole2("dostep", "dostep.pelny", { nazwa: "Dostęp", ...kryterium });
-    pole2("obstawy", "obstawy.aktywny", { nazwa: "Obstawy", ...kryterium });
-    pole2("kiszenieProcent", "kiszenie.procent", { nazwa: "Deff w domu poza frontem (%)" });
-    porownaj("kiszenieUdzial", "kiszenieProcent", stala("kiszenieProg", "kiszenieProcent"), { nazwa: "Większość deffu pracuje", operator: "<=" });
-    pole2("kiszeniePaczki", "kiszenie.paczki", { nazwa: "Paczki w domu poza frontem" });
-    porownaj("kiszenieMalo", "kiszeniePaczki", stala("kiszenieMaloProg", "kiszenieMaloPaczek"), { nazwa: "Tyle co nic w domu", operator: "<=" });
-    logika("kiszenie", "lub", ["kiszenieUdzial", "kiszenieMalo"], { nazwa: "Deff pracuje", ...kryterium });
-    pole2("produkcjaFakt", "produkcja.dzienna", { nazwa: "Produkcja wojska" });
-    dodaj("produkcjaNorma", "norma", { nazwa: "Co wioski mogą produkować", rodzaj: "produkcja", udzial: "udzialSurowcow", skladOff: "axe=700,light=75,ram=5" });
-    porownaj("produkcja", "produkcjaFakt", "produkcjaNorma", { nazwa: "Produkcja", mnoznik: 0.5, ...kryterium });
-    pole2("zagrodaFakt", "zagroda.zajete", { nazwa: "Zagrody zajęte wojskiem" });
-    porownaj("zagrodaOk", "zagrodaFakt", stala("zagrodaProg", "zagrodaProcent"), { nazwa: "Zagrody w większości zajęte" });
-    pole2("wojskoFakt", "wojsko.ludnosc", { nazwa: "Wojsko gracza" });
-    grupa("wojskoGrupa", "wojskoFakt", "podobni", 30);
-    porownaj("wojskoOk", "wojskoFakt", "wojskoGrupa", { nazwa: "Wojsko wobec podobnych" });
-    logika("wojsko", "lub", ["zagrodaOk", "wojskoOk"], { nazwa: "Ilość wojska", ...kryterium });
-    pole2("punktyDelta", "punkty.delta", { nazwa: "Przyrost punktów" });
-    grupa("punktyGrupa", "punktyDelta", "podobni", 25);
-    porownaj("punktyOk", "punktyDelta", "punktyGrupa", { nazwa: "Punkty wobec podobnych" });
-    pole2("wioskiDelta", "wioski.delta", { nazwa: "Przyrost wiosek" });
-    porownaj("noweWioski", "wioskiDelta", "walkaZero", { nazwa: "Nowa wioska" });
-    logika("rozwoj", "lub", ["punktyOk", "noweWioski", "walczy"], { nazwa: "Rozwój", ...kryterium });
-    dodaj("walkaPlus", "bramka", { nazwa: "Walka", gdy: "nie", komunikat: "brak walki nie jest karą", wejscia: ["walczy", "walczy"], ...kryterium });
-    pole2("dniAktywne", "aktywnosc.procentDni", { nazwa: "Dni z aktywnością", okres: "okresDlugi" });
-    porownaj("dniOk", "dniAktywne", stala("dniProg", "aktywneDniProcent"), { nazwa: "Aktywny większość dni" });
-    pole2("przerwa", "aktywnosc.przerwa", { nazwa: "Najdłuższa przerwa", okres: "okresDlugi" });
-    porownaj("przerwaOk", "przerwa", stala("przerwaProg", "maksPrzerwa"), { nazwa: "Bez długiej przerwy", operator: "<=" });
-    logika("ciaglosc", "i", ["dniOk", "przerwaOk"], { nazwa: "Ciągłość", ...kryterium });
-    pole2("wioskiLiczba", "wioski.liczba", { nazwa: "Liczba wiosek" });
-    grupa("wioskiGrupa", "wioskiLiczba", "podobni", 25);
-    porownaj("wioskiOk", "wioskiLiczba", "wioskiGrupa", { nazwa: "Wioski wobec podobnych" });
-    pole2("palac", "szlachta.potencjal", { nazwa: "Ma Pałac" });
-    dodaj("wioski", "bramka", { nazwa: "Wioski", gdy: "nie", komunikat: "bez Pałacu nie ma jak przejmować", wejscia: ["wioskiOk", "palac"], ...kryterium });
-    pole2("ekoFakt", "eko.min", { nazwa: "Najsłabsza kopalnia głównej" });
-    grupa("ekoGrupa", "ekoFakt", "podobni", 50);
-    porownaj("eko", "ekoFakt", "ekoGrupa", { nazwa: "Eko", dodaj: -3, ...kryterium });
-    const wagi = { dostep: 3, obstawy: 3, produkcja: 3, kiszenie: 2, wojsko: 2, rozwoj: 2, ciaglosc: 2, walkaPlus: 1, wioski: 1, eko: 1 };
-    dodaj("punkty", "wagi", { nazwa: "Punkty selekcji", czesciowe: "tak", wejscia: Object.keys(wagi), wagi });
-    pole2("wiek", "wiek.wCzlonach", { nazwa: "Dni od dołączenia" });
-    porownaj("nowy", "wiek", stala("ochrona", "ochronaNowych"), { nazwa: "Nowy w plemieniu", operator: "<=" });
-    dodaj("wynik", "etykieta", {
-      nazwa: "Propozycja",
-      progi: "70 zostaje; 40 do rozmowy; 0 do wyrzucenia",
-      minPokrycie: "minPokrycie",
-      ochronaTekst: "nowy",
-      wejscia: ["punkty", "nowy"]
-    });
-    return {
-      wersja: 1,
-      id: ID_DOMYSLNEGO,
-      nazwa: "Selekcja domyślna",
-      autor: null,
-      zmieniono: null,
-      parametry: {
-        okres: 7,
-        okresDlugi: 14,
-        ochronaNowych: 7,
-        wiekWioskiMin: 5,
-        udzialSurowcow: 40,
-        minGrupa: 5,
-        minPokrycie: 50,
-        zagrodaProcent: 60,
-        aktywneDniProcent: 60,
-        maksPrzerwa: 3,
-        kiszenieProcent: 50,
-        kiszenieMaloPaczek: 2
-      },
-      wezly,
-      wynik: "wynik"
-    };
-  }
-
-  // src/rdzen/selekcja.js
-  function wszystkieZestawy(dane2) {
-    return [zestawDomyslny(), ...Object.values(dane2.reguly || {})];
-  }
-  function aktywnyZestaw(dane2, ustawienia) {
-    const wybrany = dane2.reguly?.[ustawienia.selekcja?.aktywne];
-    return wybrany && !walidujZestaw(wybrany).length ? wybrany : zestawDomyslny();
-  }
-  function ocenSelekcje(wejscie2, zestaw = aktywnyZestaw(wejscie2.dane, wejscie2.ustawienia)) {
-    const kontekst = zbudujKontekst(wejscie2);
-    const silnik = silnikReguly(zestaw, kontekst);
-    const idPunktow = zestaw.wezly[zestaw.wynik].wejscia[0];
-    const kolumny = Object.entries(zestaw.wezly).filter(([, w]) => w.kolumna).map(([id]) => id);
-    const wiersze = kontekst.gracze.map((g) => {
-      const punkty = silnik.licz(idPunktow, g);
-      return {
-        czlon: g.czlon,
-        nick: g.nick,
-        id: g.id,
-        braki: g.braki,
-        etykieta: silnik.licz(zestaw.wynik, g).w,
-        punktySelekcji: punkty.s === "ok" ? punkty.w : null,
-        pokrycie: punkty.pokrycie ?? 0,
-        kolumny: Object.fromEntries(kolumny.map((id) => [id, silnik.licz(id, g)]))
-      };
-    });
-    return {
-      zestaw,
-      wiersze,
-      kolumny,
-      slad: (id) => {
-        const gracz = kontekst.gracze.find((g) => g.id === String(id));
-        return gracz ? silnik.slad(gracz) : null;
-      }
-    };
-  }
-
-  // src/ui/edytorRegul.js
-  var nowyId = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  function poleEdycji(definicja, wezel, zmiana) {
-    const opis2 = el("span", { textContent: definicja.nazwa });
-    let pole2;
-    if (definicja.rodzaj === "wybor") {
-      pole2 = el("select", { className: "ep-pole" }, ...definicja.opcje.map(([id, nazwa]) => el("option", { value: id, textContent: nazwa })));
-      pole2.value = String(wezel[definicja.klucz] ?? "");
-    } else {
-      pole2 = el("input", { className: "ep-pole", type: definicja.rodzaj === "liczba" ? "number" : "text", step: "any", value: wezel[definicja.klucz] ?? "" });
-    }
-    pole2.addEventListener("change", () => {
-      wezel[definicja.klucz] = definicja.rodzaj === "liczba" ? Number(pole2.value) : pole2.value;
-      zmiana(definicja.rodzaj === "wybor");
-    });
-    return el("label", { className: "ep-klocek-pole" }, opis2, pole2);
-  }
-  function edytorRegul(zestaw, zmiana, otwarte) {
-    const widziane = /* @__PURE__ */ new Set();
-    const odwolania = () => {
-      const licznik = {};
-      for (const w of Object.values(zestaw.wezly)) for (const id of w.wejscia || []) licznik[id] = (licznik[id] || 0) + 1;
-      return licznik;
-    };
-    function dodajWejscie(rodzic, wybor3) {
-      const [rodzaj, wartosc2] = wybor3.split(":");
-      let id = wartosc2;
-      if (rodzaj === "typ") {
-        id = nowyId();
-        zestaw.wezly[id] = { typ: wartosc2, wejscia: [], ...structuredClone(TYPY2[wartosc2].nowy) };
-      }
-      rodzic.wejscia.push(id);
-      if (rodzic.typ === "wagi") rodzic.wagi[id] = 1;
-      zmiana(true);
-    }
-    function dodawanie(id, wezel) {
-      const opis2 = TYPY2[wezel.typ].wejscia;
-      if ((wezel.wejscia || []).length >= opis2.max) return null;
-      const istniejace = Object.entries(zestaw.wezly).filter(([kandydat, w]) => w.nazwa && !wezel.wejscia.includes(kandydat) && !osiagalne(zestaw, kandydat).has(id));
-      const pole2 = el(
-        "select",
-        { className: "ep-pole" },
-        el("option", { value: "", textContent: "+ dodaj wejście…" }),
-        el("optgroup", { label: "Nowy klocek" }, ...Object.entries(TYPY2).filter(([typ]) => typ !== "etykieta").map(([typ, t]) => el("option", { value: `typ:${typ}`, textContent: t.nazwa }))),
-        el("optgroup", { label: "Istniejący klocek" }, ...istniejace.map(([kandydat, w]) => el("option", { value: `wezel:${kandydat}`, textContent: nazwaWezla(w) })))
-      );
-      pole2.addEventListener("change", () => {
-        if (pole2.value) dodajWejscie(wezel, pole2.value);
-      });
-      return pole2;
-    }
-    function przyciskUsun(id, rodzic, numer) {
-      return przycisk("Usuń", () => {
-        rodzic.wejscia.splice(numer, 1);
-        if (rodzic.wagi) delete rodzic.wagi[id];
-        zmiana(true);
-      });
-    }
-    function wskazanie(id, rodzic, numer) {
-      return el(
-        "div",
-        { className: "ep-klocek ep-klocek-wskazanie" },
-        el("div", { className: "ep-klocek-glowa" }, el("span", { className: "ep-odstep", textContent: `→ ${nazwaWezla(zestaw.wezly[id])} (ten sam klocek co wyżej)` }), przyciskUsun(id, rodzic, numer))
-      );
-    }
-    function klocek(id, rodzic, numer, sciezka, licznik) {
-      if (widziane.has(id)) return wskazanie(id, rodzic, numer);
-      widziane.add(id);
-      const wezel = zestaw.wezly[id];
-      const typ = TYPY2[wezel.typ];
-      const nazwa = el("input", { className: "ep-pole ep-klocek-nazwa", value: wezel.nazwa || "", placeholder: typ.nazwa });
-      nazwa.addEventListener("change", () => {
-        wezel.nazwa = nazwa.value.trim();
-        zmiana(false);
-      });
-      const kolumna = el("input", { type: "checkbox", checked: Boolean(wezel.kolumna) });
-      kolumna.addEventListener("change", () => {
-        wezel.kolumna = kolumna.checked;
-        zmiana(false);
-      });
-      const glowa = el(
-        "div",
-        { className: "ep-klocek-glowa" },
-        el("span", { className: "ep-klocek-typ", textContent: typ.nazwa }),
-        nazwa,
-        el("label", { className: "ep-klocek-znacznik" }, kolumna, " kolumna"),
-        licznik[id] > 1 ? el("span", { className: "ep-klocek-znacznik", textContent: `używany ${licznik[id]} razy` }) : null
-      );
-      if (rodzic?.typ === "wagi") {
-        const waga = el("input", { className: "ep-pole ep-klocek-waga", type: "number", step: "any", min: 0, value: rodzic.wagi[id] ?? 1, title: "Waga" });
-        waga.addEventListener("change", () => {
-          rodzic.wagi[id] = Math.max(0, Number(waga.value) || 0);
-          zmiana(false);
-        });
-        glowa.append(el("label", { className: "ep-klocek-znacznik" }, "waga ", waga));
-      }
-      if (rodzic) glowa.append(przyciskUsun(id, rodzic, numer));
-      const pola = typ.pola.filter((p) => !p.gdy || p.gdy(wezel)).map((p) => poleEdycji(p, wezel, zmiana));
-      const wejscia = (wezel.wejscia || []).map((dziecko, n) => {
-        if (sciezka.includes(dziecko)) return el("div", { className: "ep-uwaga", textContent: "Cykl: ten klocek wskazuje sam siebie." });
-        const etykieta = typ.wejscia.etykiety?.[n];
-        return el("div", {}, etykieta ? el("div", { className: "ep-klocek-etykieta", textContent: etykieta }) : null, klocek(dziecko, wezel, n, [...sciezka, dziecko], licznik));
-      });
-      const rozwiniete = el(
-        "details",
-        { className: "ep-klocek-rozwin", open: sciezka.length < 3 || otwarte.has(id) },
-        el("summary", { textContent: `Wejścia: ${wejscia.length}` }),
-        el("div", { className: "ep-klocek-wejscia" }, ...wejscia),
-        dodawanie(id, wezel)
-      );
-      rozwiniete.addEventListener("toggle", () => {
-        if (rozwiniete.open) otwarte.add(id);
-        else otwarte.delete(id);
-      });
-      return el(
-        "div",
-        { className: `ep-klocek ep-klocek-${wezel.typ === "etykieta" ? "etykieta-typ" : wezel.typ}` },
-        glowa,
-        pola.length ? el("div", { className: "ep-klocek-pola" }, ...pola) : null,
-        typ.wejscia.max ? rozwiniete : null
-      );
-    }
-    return klocek(zestaw.wynik, null, 0, [zestaw.wynik], odwolania());
-  }
-  function edytorParametrow(zestaw, zmiana) {
-    const pola = Object.keys(zestaw.parametry).map((nazwa2) => {
-      const pole2 = el("input", { className: "ep-pole", type: "number", step: "any", value: zestaw.parametry[nazwa2] });
-      pole2.addEventListener("change", () => {
-        zestaw.parametry[nazwa2] = Number(pole2.value);
-        zmiana(false);
-      });
-      return el("label", { className: "ep-klocek-pole" }, el("span", { textContent: nazwa2 }), pole2);
-    });
-    const nazwa = el("input", { className: "ep-pole", placeholder: "nowy parametr" });
-    const dodaj = przycisk("Dodaj", () => {
-      const klucz2 = nazwa.value.trim();
-      if (!/^[a-zA-Z]\w*$/.test(klucz2) || klucz2 in zestaw.parametry) return;
-      zestaw.parametry[klucz2] = 0;
-      zmiana(true);
-    });
-    return el("div", {}, el("div", { className: "ep-klocek-pola" }, ...pola), el("div", { className: "ep-wiersz", style: "margin-top:8px" }, nazwa, dodaj));
-  }
-
-  // src/moduly/reguly.js
-  var sekcja3 = (tytul, ...tresc2) => el("section", { className: "ep-sekcja" }, el("h3", { textContent: tytul }), ...tresc2);
-  var nowyIdZestawu = () => `z${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  function usunNieuzywane(zestaw) {
-    const uzywane = osiagalne(zestaw);
-    for (const id of Object.keys(zestaw.wezly)) if (!uzywane.has(id)) delete zestaw.wezly[id];
-  }
-  function zapiszZestaw(k, szkic, uzyj) {
-    const zestaw = structuredClone(szkic);
-    usunNieuzywane(zestaw);
-    if (zestaw.id === ID_DOMYSLNEGO) {
-      zestaw.id = nowyIdZestawu();
-      zestaw.nazwa = zestaw.nazwa === zestawDomyslny().nazwa ? "Selekcja rady" : zestaw.nazwa;
-    }
-    zestaw.zmieniono = (/* @__PURE__ */ new Date()).toISOString();
-    zestaw.autor = window.game_data?.player?.name || null;
-    const dane2 = wczytajDane(k.swiat);
-    dane2.reguly[zestaw.id] = zestaw;
-    zapiszDane(k.swiat, dane2);
-    if (uzyj) zapiszUstawienia(k.swiat, { ...k.ustawienia, selekcja: { aktywne: zestaw.id } });
-    return zestaw;
-  }
-  async function importuj(k, plik) {
-    const zestaw = JSON.parse(await plik.text());
-    if (!zestaw.wezly || !zestaw.wynik) throw new Error("To nie jest plik reguł.");
-    const dane2 = wczytajDane(k.swiat);
-    const moj = dane2.reguly[zestaw.id];
-    if (moj && moj.zmieniono >= zestaw.zmieniono) return moj;
-    zestaw.id = zestaw.id && zestaw.id !== ID_DOMYSLNEGO ? zestaw.id : nowyIdZestawu();
-    dane2.reguly[zestaw.id] = zestaw;
-    zapiszDane(k.swiat, dane2);
-    return zestaw;
-  }
-  function liczniki(wiersze) {
-    const licznik = {};
-    for (const w of wiersze) licznik[w.etykieta] = (licznik[w.etykieta] || 0) + 1;
-    return Object.entries(licznik).sort((a, b) => b[1] - a[1]);
-  }
-  var reguly = {
-    id: "reguly",
-    tytul: "Reguły",
-    grupa: "Kontrola",
-    widok(k) {
-      const zestawy = wszystkieZestawy(k.dane);
-      const aktywne = k.selekcja?.zestaw.id || ID_DOMYSLNEGO;
-      const wybrany = zestawy.find((z) => z.id === k.opcje.zestaw) || zestawy.find((z) => z.id === aktywne) || zestawy[0];
-      const szkic = structuredClone(wybrany);
-      const otwarte = /* @__PURE__ */ new Set();
-      const wejscie2 = {
-        model: k.model,
-        obstawy: k.obstawy,
-        dane: k.dane,
-        ustawienia: k.ustawienia,
-        stale: k.stale,
-        przejecia: k.przejeciaSurowe
-      };
-      const bledy = el("div");
-      const podglad2 = el("div");
-      const drzewo = el("div");
-      const parametry = el("div");
-      const gracze2 = [...k.model.gracze].sort((a, b) => a.nick.localeCompare(b.nick, "pl"));
-      const wyborGracza2 = el("select", { className: "ep-pole" }, ...gracze2.map((g) => el("option", { value: g.id, textContent: `${g.nick} (${g.czlon})` })));
-      if (k.opcje.gracz) wyborGracza2.value = k.opcje.gracz;
-      function przelicz() {
-        const lista = walidujZestaw(szkic);
-        bledy.replaceChildren(...lista.map((b) => el("div", { className: "ep-uwaga", textContent: b })));
-        if (lista.length) {
-          podglad2.replaceChildren(el("p", { className: "ep-opis", textContent: "Popraw błędy, żeby zobaczyć wynik." }));
-          return;
-        }
-        const ocena2 = ocenSelekcje(wejscie2, szkic);
-        const slad = wyborGracza2.value ? ocena2.slad(wyborGracza2.value) : null;
-        podglad2.replaceChildren(
-          el("p", { className: "ep-opis", textContent: `Cały skład według tego zestawu: ${liczniki(ocena2.wiersze).map(([e, n]) => `${e} ${n}`).join(", ") || "brak graczy"}.` }),
-          slad ? drzewoSladu(slad) : el("p", { className: "ep-opis", textContent: "Brak graczy w danych. Uruchom skan w zakładce Dane." })
-        );
-      }
-      function rysuj() {
-        drzewo.replaceChildren(edytorRegul(szkic, zmiana, otwarte));
-        parametry.replaceChildren(edytorParametrow(szkic, zmiana));
-      }
-      function zmiana(strukturalna) {
-        if (strukturalna) rysuj();
-        przelicz();
-      }
-      const wyborZestawu = el("select", { className: "ep-pole" }, ...zestawy.map((z) => el("option", {
-        value: z.id,
-        textContent: `${z.nazwa}${z.id === aktywne ? " (w użyciu)" : ""}`
-      })));
-      wyborZestawu.value = wybrany.id;
-      wyborZestawu.addEventListener("change", () => k.przejdz("reguly", { zestaw: wyborZestawu.value }));
-      const nazwa = el("input", { className: "ep-pole", value: szkic.nazwa, title: "Nazwa zestawu" });
-      nazwa.addEventListener("change", () => {
-        szkic.nazwa = nazwa.value.trim() || szkic.nazwa;
-      });
-      wyborGracza2.addEventListener("change", przelicz);
-      const zapisz = (uzyj) => async () => {
-        if (walidujZestaw(szkic).length) {
-          k.komunikat("Zestaw ma błędy, popraw je przed zapisem.");
-          return;
-        }
-        const zapisany = zapiszZestaw(k, szkic, uzyj);
-        await k.odswiez();
-        k.przejdz("reguly", { zestaw: zapisany.id, gracz: wyborGracza2.value });
-        k.komunikat(uzyj ? "Zapisano. Selekcja liczy tym zestawem." : "Zapisano.");
-      };
-      const plik = el("input", { type: "file", accept: ".json", hidden: true });
-      plik.addEventListener("change", async () => {
-        try {
-          const zestaw = await importuj(k, plik.files[0]);
-          await k.odswiez();
-          k.przejdz("reguly", { zestaw: zestaw.id });
-          k.komunikat(`Zaimportowano: ${zestaw.nazwa}. Nie jest w użyciu, dopóki go nie włączysz.`);
-        } catch (blad) {
-          k.komunikat(`Błąd importu: ${blad.message}`);
-        }
-      });
-      const usun = przycisk("Usuń zestaw", async () => {
-        if (usun.textContent !== "Na pewno usunąć?") {
-          usun.textContent = "Na pewno usunąć?";
-          return;
-        }
-        const dane2 = wczytajDane(k.swiat);
-        delete dane2.reguly[wybrany.id];
-        zapiszDane(k.swiat, dane2);
-        if (k.ustawienia.selekcja.aktywne === wybrany.id) zapiszUstawienia(k.swiat, { ...k.ustawienia, selekcja: { aktywne: null } });
-        await k.odswiez();
-        k.przejdz("reguly");
-      });
-      usun.hidden = wybrany.id === ID_DOMYSLNEGO;
-      rysuj();
-      przelicz();
-      return el(
-        "div",
-        { className: "ep-widok ep-widok-przewijany" },
-        el("p", { className: "ep-opis", textContent: "Selekcję układasz z klocków: dane o graczu, normy liczone z budynków każdej wioski, poziomy w grupie podobnych graczy, porównania, logika, wyjątki i wagi. Klocek z nazwą można podpiąć w kilku miejscach. Zaznacz „kolumna”, żeby widzieć go w tabeli Selekcji. Zmiany od razu liczą podgląd, a do selekcji trafiają po zapisie." }),
-        el(
-          "div",
-          { className: "ep-pasek" },
-          wyborZestawu,
-          nazwa,
-          przycisk("Zapisz i używaj", zapisz(true), "ep-glowny"),
-          przycisk("Zapisz", zapisz(false)),
-          przycisk("Kopia", () => {
-            szkic.id = nowyIdZestawu();
-            szkic.nazwa = `${szkic.nazwa} (kopia)`;
-            nazwa.value = szkic.nazwa;
-            k.komunikat("Kopia powstanie przy zapisie.");
-          }),
-          przycisk("Pobierz reguły", () => pobierzPlik(`reguly_${k.swiat}_${znacznikCzasu()}.json`, JSON.stringify(szkic, null, 1), "application/json")),
-          przycisk("Importuj reguły", () => plik.click()),
-          usun,
-          plik
-        ),
-        bledy,
-        el(
-          "div",
-          { className: "ep-reguly" },
-          el("div", { className: "ep-reguly-drzewo" }, sekcja3("Klocki", drzewo), sekcja3("Parametry", parametry)),
-          el("div", { className: "ep-reguly-podglad" }, sekcja3("Podgląd na graczu", wyborGracza2, podglad2))
-        )
-      );
-    }
-  };
-
   // src/moduly/ruchy.js
-  var KLASY3 = { dołączył: "ep-dobrze", odszedł: "ep-zle", "przeniósł się": "ep-typ-deff" };
+  var KLASY4 = { dołączył: "ep-dobrze", odszedł: "ep-zle", "przeniósł się": "ep-typ-deff" };
   function opis(k, ruchy2) {
     const pierwsza = k.dane.puls.migawki[0];
     const start = pierwsza ? `Skład śledzony od ${formatDaty(pierwsza.data)}, jedna migawka publicznych plików dziennie przy otwarciu panelu. ` : "";
@@ -5861,7 +6091,7 @@ ${tabela(
         kolumny: [
           kolCzlon,
           kolGracz,
-          { klucz: "rodzaj", tytul: "Ruch", wartosc: (r) => r.rodzaj, klasa: (r) => KLASY3[r.rodzaj] },
+          { klucz: "rodzaj", tytul: "Ruch", wartosc: (r) => r.rodzaj, klasa: (r) => KLASY4[r.rodzaj] },
           { klucz: "z", tytul: "Skąd", wartosc: (r) => r.z },
           { klucz: "na", tytul: "Dokąd", wartosc: (r) => r.na },
           kolData("odDaty", "Po", (r) => r.odDaty),
@@ -5880,7 +6110,7 @@ ${tabela(
 
   // src/moduly/wioski.js
   var UDZIAL_SUROWCOW = 40;
-  var SKLAD_OFF = czytajSklad("axe=700,light=75,ram=5");
+  var SKLAD_OFF2 = czytajSklad("axe=700,light=75,ram=5");
   var jednostka = (w, id) => w.wlasne ? w.wlasne[id] || 0 : null;
   var wioski2 = {
     id: "wioski",
@@ -5888,7 +6118,7 @@ ${tabela(
     grupa: "Dane",
     widok(k) {
       const pojemnosc = (w) => k.stale ? zagrodaWioski(w, k.stale) : null;
-      const produkcja2 = (w) => k.stale ? maksProdukcji(w, w.typ === "off" ? SKLAD_OFF : k.ustawienia.paczka, k.stale, UDZIAL_SUROWCOW) : null;
+      const produkcja2 = (w) => k.stale ? maksProdukcji(w, w.typ === "off" ? SKLAD_OFF2 : k.ustawienia.paczka, k.stale, UDZIAL_SUROWCOW) : null;
       return widokListy({
         kontekst: k,
         tytul: "Wioski",
@@ -5912,13 +6142,234 @@ ${tabela(
     }
   };
 
+  // src/moduly/wymagania.js
+  var liczniki = (wiersze) => Object.fromEntries(Object.keys(WYNIKI).map((kolor) => [kolor, wiersze.filter((w) => w.kolor === kolor).length]));
+  var opcje = (mapa) => Object.entries(mapa).map(([id, nazwa]) => el("option", { value: id, textContent: nazwa }));
+  function poleLiczby(wartosc2, zmiana) {
+    const wejscie2 = el("input", { type: "number", min: "0", className: "ep-pole ep-wymog-pole", value: wartosc2 ?? "" });
+    wejscie2.addEventListener("change", () => zmiana(wejscie2.value.trim() === "" ? void 0 : Number(wejscie2.value)));
+    return wejscie2;
+  }
+  function siatka(ikony, wartosci, zmiana) {
+    return el("div", { className: "ep-wymog-siatka" }, ...ikony.map(([id, ikona, tytul]) => el(
+      "label",
+      { className: "ep-wymog-komorka", title: tytul },
+      ikona,
+      poleLiczby(wartosci[id], (v) => {
+        if (v === void 0) delete wartosci[id];
+        else wartosci[id] = v;
+        zmiana();
+      })
+    )));
+  }
+  var wymagania = {
+    id: "wymagania",
+    tytul: "Wymagania",
+    grupa: "Kontrola",
+    widok(k) {
+      const szkic = structuredClone(ustawieniaSelekcji(k.dane));
+      let wybrany = szkic.szablony.find((s) => s.id === k.opcje.szablon) || szkic.szablony.find((s) => s.id === szkic.aktywny);
+      const wejscie2 = { model: k.model, obstawy: k.obstawy, dane: k.dane, ustawienia: k.ustawienia, stale: k.stale, przejecia: k.przejeciaSurowe };
+      const skutek = el("p", { className: "ep-opis ep-skutek" });
+      const statystyki = /* @__PURE__ */ new Map();
+      const opisy = /* @__PURE__ */ new Map();
+      const pasek = el("div", { className: "ep-wiersz" });
+      const karty = el("div", { className: "ep-wymagania" });
+      const glowa = el("div", { className: "ep-wiersz" });
+      function przelicz() {
+        const { wiersze } = ocenSelekcje(wejscie2, { ...szkic, aktywny: wybrany.id });
+        const po = liczniki(wiersze);
+        skutek.textContent = `Tak wyglądałby wynik z tym szablonem: ${Object.entries(WYNIKI).map(([kolor, nazwa]) => `${nazwa}: ${po[kolor]}`).join(", ")}.`;
+        for (const p of podsumowanieWymagan(wiersze, wybrany)) {
+          const reszta = [p.termin ? `ma czas ${p.termin}` : "", p.dane ? `bez danych ${p.dane}` : ""].filter(Boolean).join(", ");
+          statystyki.get(p.id)?.replaceChildren(`spełnia ${p.spelnia}, brakuje ${p.brakuje}${reszta ? `, ${reszta}` : ""}`);
+          opisy.get(p.id)?.replaceChildren(p.opis);
+        }
+      }
+      function poleKarty(w, pole2, odrysuj) {
+        if (pole2.typ === "budynki") {
+          w.budynki = w.budynki || {};
+          return siatka(BUDYNKI_WYMAGAN.map((id) => [id, ikonaBudynku(id), BUDYNKI[id]]), w.budynki, przelicz);
+        }
+        if (pole2.typ === "jednostki") {
+          w.jednostki = w.jednostki || {};
+          return siatka(JEDNOSTKI_WYMAGAN.map((id) => [id, ikonaJednostki(id), JEDNOSTKI[id]]), w.jednostki, przelicz);
+        }
+        if (pole2.typ === "wybor") {
+          const wybor3 = el("select", { className: "ep-pole" }, ...opcje(pole2.opcje));
+          wybor3.value = w[pole2.klucz];
+          wybor3.addEventListener("change", () => {
+            w[pole2.klucz] = wybor3.value;
+            odrysuj();
+          });
+          return el("label", {}, `${pole2.etykieta} `, wybor3);
+        }
+        return el("label", {}, `${pole2.etykieta} `, poleLiczby(w[pole2.klucz], (v) => {
+          if (v === void 0) delete w[pole2.klucz];
+          else w[pole2.klucz] = v;
+          przelicz();
+        }));
+      }
+      function karta2(w) {
+        const rodzaj = RODZAJE_WYMAGAN[w.rodzaj];
+        const twardy = el("input", { type: "checkbox", checked: Boolean(w.twardy) });
+        twardy.addEventListener("change", () => {
+          w.twardy = twardy.checked;
+          przelicz();
+        });
+        const opis2 = el("span", { className: "ep-wymaganie-opis" });
+        const stat = el("span", { className: "ep-szary" });
+        opisy.set(w.id, opis2);
+        statystyki.set(w.id, stat);
+        const termin = el("input", { type: "date", className: "ep-pole", value: w.termin || "" });
+        termin.addEventListener("change", () => {
+          if (termin.value) w.termin = termin.value;
+          else delete w.termin;
+          przelicz();
+        });
+        const pola = el("div", { className: "ep-wymaganie-pola" });
+        const odrysuj = () => {
+          pola.replaceChildren(...rodzaj.pola.filter((p) => !p.gdy || p.gdy(w)).map((p) => poleKarty(w, p, odrysuj)));
+          przelicz();
+        };
+        pola.replaceChildren(...rodzaj.pola.filter((p) => !p.gdy || p.gdy(w)).map((p) => poleKarty(w, p, odrysuj)));
+        return el(
+          "div",
+          { className: "ep-wymaganie" },
+          el(
+            "div",
+            { className: "ep-wiersz" },
+            el("b", { textContent: rodzaj.nazwa }),
+            info(rodzaj.opis),
+            opis2,
+            el("span", { className: "ep-odstep" }),
+            rodzaj.bezTerminu ? null : el("label", {}, "Inny termin ", termin),
+            el("label", { title: "Zaznaczone: brak tego wymagania po terminie oznacza, że gracz nie przechodzi. Odznaczone: sprawa do rozmowy." }, twardy, " od razu nie przechodzi"),
+            przycisk("Usuń", () => {
+              wybrany.wymagania.splice(wybrany.wymagania.indexOf(w), 1);
+              rysujKarty();
+            })
+          ),
+          pola,
+          stat
+        );
+      }
+      function rysujKarty() {
+        statystyki.clear();
+        opisy.clear();
+        karty.replaceChildren(...wybrany.wymagania.length ? wybrany.wymagania.map(karta2) : [el("p", { className: "ep-opis", textContent: "Szablon jest pusty. Dodaj pierwsze wymaganie poniżej." })]);
+        przelicz();
+      }
+      function rysujGlowe() {
+        const lista = el("select", { className: "ep-pole" }, ...szkic.szablony.map((s) => el("option", { value: s.id, textContent: `${s.nazwa}${s.id === szkic.aktywny ? " (aktywny)" : ""}` })));
+        lista.value = wybrany.id;
+        lista.addEventListener("change", () => {
+          wybrany = szkic.szablony.find((s) => s.id === lista.value);
+          rysujWszystko();
+        });
+        const dodajSzablon = (szablon) => {
+          szkic.szablony.push(szablon);
+          wybrany = szablon;
+          rysujWszystko();
+        };
+        const nazwa = el("input", { className: "ep-pole", value: wybrany.nazwa });
+        nazwa.addEventListener("change", () => {
+          wybrany.nazwa = nazwa.value.trim() || wybrany.nazwa;
+          rysujGlowe();
+        });
+        glowa.replaceChildren(
+          "Szablon",
+          lista,
+          przycisk("Ustaw jako aktywny", () => {
+            szkic.aktywny = wybrany.id;
+            rysujGlowe();
+          }),
+          przycisk("Nowy", () => dodajSzablon(pustySzablon("Nowy szablon"))),
+          przycisk("Kopia", () => dodajSzablon({ ...structuredClone(wybrany), id: noweId(), nazwa: `${wybrany.nazwa} (kopia)` })),
+          przycisk("Usuń szablon", () => {
+            if (szkic.szablony.length === 1) {
+              k.komunikat("Musi zostać co najmniej jeden szablon.");
+              return;
+            }
+            szkic.szablony.splice(szkic.szablony.indexOf(wybrany), 1);
+            if (szkic.aktywny === wybrany.id) szkic.aktywny = szkic.szablony[0].id;
+            wybrany = szkic.szablony.find((s) => s.id === szkic.aktywny);
+            rysujWszystko();
+          })
+        );
+        const termin = el("input", { type: "date", className: "ep-pole", value: wybrany.termin || "" });
+        termin.addEventListener("change", () => {
+          wybrany.termin = termin.value || null;
+          przelicz();
+        });
+        pasek.replaceChildren(
+          el("label", {}, "Nazwa ", nazwa),
+          el("label", {}, "Termin ", termin),
+          info("Do tego dnia włącznie brak wymagania to „ma czas”. Po terminie liczy się jako brak. Puste pole: obowiązuje od razu. Wymaganie może mieć własny, późniejszy termin, więc w jednym szablonie zmieścisz np. 3 wioski na wtorek i 5 na kolejny tydzień."),
+          el("label", {}, "Nowi mają dni ", poleLiczby(wybrany.ochronaNowych, (v) => {
+            wybrany.ochronaNowych = v || 0;
+            przelicz();
+          })),
+          info("Nowy gracz ma tyle dni od dołączenia, nawet gdy termin już minął.")
+        );
+      }
+      function rysujWszystko() {
+        rysujGlowe();
+        rysujKarty();
+      }
+      const nowy = el("select", { className: "ep-pole" }, ...Object.entries(RODZAJE_WYMAGAN).map(([id, r]) => el("option", { value: id, textContent: r.nazwa })));
+      nowy.value = "warunek";
+      const dodaj = przycisk("Dodaj wymaganie", () => {
+        wybrany.wymagania.push(noweWymaganie(nowy.value));
+        rysujKarty();
+      });
+      const zapisz = przycisk("Zapisz", async () => {
+        const dane2 = wczytajDane(k.swiat);
+        dane2.selekcja = { ...szkic, zmieniono: (/* @__PURE__ */ new Date()).toISOString(), autor: window.game_data?.player?.name || null };
+        zapiszDane(k.swiat, dane2);
+        await k.odswiez();
+        k.przejdz("wymagania", { szablon: wybrany.id });
+        k.komunikat("Zapisano. Selekcja liczy według aktywnego szablonu.");
+      }, "ep-glowny");
+      const kartki = el(
+        "section",
+        { className: "ep-sekcja" },
+        el("h3", {}, "Żółte kartki ", info("Kartkę wystawia radny przy graczu w Selekcji: za co, dlaczego i kiedy. Kartka nie wygasa. Żeby ją cofnąć, usuń ją w aktach gracza.")),
+        el(
+          "div",
+          { className: "ep-wymaganie-pola" },
+          el("label", {}, "Do rozmowy od ", poleLiczby(szkic.kartki.doRozmowy, (v) => {
+            szkic.kartki.doRozmowy = v ?? 1;
+            przelicz();
+          })),
+          el("label", {}, "Nie przechodzi od ", poleLiczby(szkic.kartki.nieSpelnia, (v) => {
+            szkic.kartki.nieSpelnia = v ?? 2;
+            przelicz();
+          }))
+        )
+      );
+      rysujWszystko();
+      return el(
+        "div",
+        { className: "ep-widok ep-widok-przewijany" },
+        el("p", { className: "ep-opis", textContent: "Szablon to polecenie rady: nazwa, termin i wymagania, które dodajesz sam. Skutek widać od razu, a do Selekcji trafia po zapisie. Plik JSON przenosi szablony do innych radnych." }),
+        el("section", { className: "ep-sekcja" }, glowa, pasek),
+        skutek,
+        karty,
+        el("div", { className: "ep-wiersz" }, nowy, dodaj, el("span", { className: "ep-odstep" }), zapisz, przycisk("Wróć do selekcji", () => k.przejdz("selekcja"))),
+        kartki
+      );
+    }
+  };
+
   // src/moduly/index.js
   var MODULY = [
     przeglad,
     gracze,
     akta,
     selekcja,
-    reguly,
+    wymagania,
+    mrozenia,
     ranking3,
     ruchy,
     zmiany,
@@ -5941,20 +6392,20 @@ ${tabela(
     if (!dokument.documentElement || dokument.querySelector("parsererror")) throw new Error("Nieczytelna odpowiedź API świata.");
     return dokument.documentElement;
   }
-  var liczba6 = (wezel, nazwa) => Number(wezel.querySelector(`:scope > ${nazwa}`)?.textContent);
+  var liczba5 = (wezel, nazwa) => Number(wezel.querySelector(`:scope > ${nazwa}`)?.textContent);
   function czytajStaleSwiata({ config, units, buildings }) {
     const konfiguracja = xml(config);
     const stale = {
-      speed: liczba6(konfiguracja, "speed"),
+      speed: liczba5(konfiguracja, "speed"),
       baseProduction: Number(konfiguracja.querySelector("base_production")?.textContent),
       jednostki: Object.fromEntries([...xml(units).children].map((j) => [j.tagName, {
-        buildTime: liczba6(j, "build_time"),
-        pop: liczba6(j, "pop")
+        buildTime: liczba5(j, "build_time"),
+        pop: liczba5(j, "pop")
       }])),
       budynki: Object.fromEntries([...xml(buildings).children].map((b) => [b.tagName, {
-        pop: liczba6(b, "pop"),
-        popFactor: liczba6(b, "pop_factor"),
-        maxLevel: liczba6(b, "max_level")
+        pop: liczba5(b, "pop"),
+        popFactor: liczba5(b, "pop_factor"),
+        maxLevel: liczba5(b, "max_level")
       }]))
     };
     if (!stale.speed || !stale.baseProduction || !stale.jednostki.spear || !stale.budynki.farm) throw new Error("Niepełne dane świata.");
@@ -6061,33 +6512,31 @@ button.ep-karta:hover { border-color: #8b0000; }
 .ep-minus { color: #b3261e; font-weight: bold; }
 .ep-zero { color: #8a7a65; }
 .ep-sekcje { display: flex; flex-direction: column; gap: 12px; }
-.ep-reguly { display: grid; grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); gap: 12px; align-items: start; }
-.ep-reguly-drzewo { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.ep-reguly-podglad { position: sticky; top: 0; min-width: 0; }
-.ep-klocek { margin-top: 6px; padding: 8px 10px; border: 1px solid #d7bf95; border-left: 4px solid #8a6a3f; border-radius: 6px; background: #fffaf0; }
-.ep-klocek-zrodlo { border-left-color: #2f80ed; }
-.ep-klocek-norma { border-left-color: #2e7d32; }
-.ep-klocek-grupa { border-left-color: #7b4fb5; }
-.ep-klocek-porownanie { border-left-color: #c77700; }
-.ep-klocek-logika { border-left-color: #00838f; }
-.ep-klocek-bramka { border-left-color: #b3261e; }
-.ep-klocek-wagi, .ep-klocek-etykieta-typ { border-left-color: #4a2c17; }
-.ep-klocek-glowa { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ep-klocek-typ { font-size: 10px; font-weight: bold; text-transform: uppercase; letter-spacing: .4px; color: #6d5a43; }
-.ep-klocek-nazwa { flex: 1 1 140px; min-width: 120px; font-weight: bold; }
-.ep-klocek-znacznik { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #6d5a43; }
-.ep-klocek-waga { width: 56px; }
-.ep-klocek-pola { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px 10px; margin-top: 6px; }
-.ep-klocek-pole { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #6d5a43; }
-.ep-klocek-wejscia { margin: 6px 0 6px 6px; padding-left: 10px; border-left: 2px dashed #d7bf95; }
-.ep-klocek-wskazanie { border-left-style: dashed; background: #fff; font-size: 11px; color: #6d5a43; }
-.ep-klocek-rozwin { margin-top: 6px; }
-.ep-klocek-rozwin > summary { cursor: pointer; font-size: 11px; font-weight: bold; color: #6d5a43; }
-.ep-klocek-etykieta { margin-top: 6px; font-size: 11px; font-weight: bold; color: #6d5a43; }
-.ep-slad { margin: 0; padding-left: 14px; list-style: none; border-left: 1px solid #e4d3b0; }
-.ep-slad-glowny { padding-left: 0; border-left: 0; }
+.ep-sekcje { display: flex; flex-direction: column; gap: 12px; }
+.ep-skutek { font-weight: bold; }
+.ep-zeton { padding: 4px 10px; border: 1px solid #d7bf95; border-radius: 999px; background: #fff; font: inherit; font-weight: bold; cursor: pointer; }
+.ep-zeton-aktywny { outline: 2px solid #4a2c17; }
+.ep-wynik-czerwony { color: #b3261e; font-weight: bold; }
+.ep-wynik-zolty { color: #9a6700; font-weight: bold; }
+.ep-wynik-zielony { color: #1d6b2c; font-weight: bold; }
+.ep-wynik-szary { color: #6d5a43; }
+.ep-wynik-termin { color: #1f5fa8; font-weight: bold; }
+.ep-wymaganie { padding: 8px 10px; margin: 8px 0; border: 1px solid #e0cfa9; border-radius: 6px; background: #fffaf0; }
+.ep-wymaganie-opis { color: #4a2c17; }
+.ep-wymaganie-pola { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 6px 0; }
+.ep-wymog-siatka { display: flex; flex-wrap: wrap; gap: 4px 8px; flex-basis: 100%; }
+.ep-wymog-komorka { display: inline-flex; align-items: center; gap: 3px; }
+.ep-kartka { align-items: center; }
+.ep-wymogi-przewijanie { overflow-x: auto; }
+.ep-wymog-pole { width: 62px; padding: 3px 4px; }
+.ep-wymogi td { padding: 3px; }
+.ep-info { position: relative; color: #8a6a3f; font-weight: bold; cursor: help; }
+.ep-info-tekst { display: none; position: absolute; left: 0; top: 100%; z-index: 50; width: 340px; padding: 8px 10px; border: 1px solid #8a6a3f; border-radius: 6px; background: #fff8e8; color: #2e2013; font-weight: normal; line-height: 1.4; white-space: normal; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+.ep-info:hover .ep-info-tekst { display: block; }
+.ep-tabela td.ep-zawijaj { white-space: normal; min-width: 240px; line-height: 1.35; }
+.ep-kartka-tekst { flex: 1 1 200px; }
 .ep-slad-wiersz { display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 2px 0; }
-.ep-slad-nazwa { font-weight: bold; color: #4a2c17; }
+.ep-slad-nazwa { min-width: 130px; font-weight: bold; color: #4a2c17; }
 .ep-znacznik { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: bold; background: #efe3c9; color: #4a2c17; }
 .ep-znacznik.ep-dobrze { background: #e3f1e4; color: #1d6b2c; }
 .ep-znacznik.ep-zle { background: #fbe4e1; color: #b3261e; }
@@ -6149,7 +6598,7 @@ button.ep-karta:hover { border-color: #8b0000; }
     cien.append(tlo);
     document.body.appendChild(host);
     let aktywny = moduly[0].id;
-    let opcje = {};
+    let opcje2 = {};
     let model = null;
     let dane2 = null;
     let ustawienia = null;
@@ -6183,6 +6632,10 @@ button.ep-karta:hover { border-color: #8b0000; }
       } catch (blad) {
         komunikat(`Nie zapisano dziennej migawki: ${blad.message}`);
       }
+      try {
+        if (await odswiezStatusy(dane2)) zapiszDane(swiat, dane2);
+      } catch {
+      }
       model = zbudujModel(dane2, ustawienia, wrogowie);
       obstawy2 = zbudujObstawy(dane2, model, ustawienia);
       try {
@@ -6196,6 +6649,16 @@ button.ep-karta:hover { border-color: #8b0000; }
         stale = await wczytajSwiat(swiat);
       } catch {
         stale = null;
+      }
+      try {
+        const ra = slownik ? await wczytajRanking().then((r) => r.ra, () => null) : null;
+        const { mrozenia: mrozenia2 } = ustawieniaSelekcji(dane2);
+        if (mrozenia2.length) {
+          wykryjNaruszenia(dane2, mrozenia2, { przejecia: przejeciaSurowe, ra, slownik, czlony: ustawienia.czlony });
+          zapiszDane(swiat, dane2);
+        }
+      } catch (blad) {
+        komunikat(`Nie sprawdzono mrożeń: ${blad.message}`);
       }
       try {
         selekcja2 = ocenSelekcje({ model, obstawy: obstawy2, dane: dane2, ustawienia, stale, przejecia: przejeciaSurowe });
@@ -6236,7 +6699,7 @@ button.ep-karta:hover { border-color: #8b0000; }
           slownik,
           stale,
           selekcja: selekcja2,
-          opcje,
+          opcje: opcje2,
           przejdz,
           odswiez,
           komunikat
@@ -6248,7 +6711,7 @@ button.ep-karta:hover { border-color: #8b0000; }
     }
     function przejdz(id, noweOpcje = {}) {
       aktywny = id;
-      opcje = noweOpcje;
+      opcje2 = noweOpcje;
       rysuj();
     }
     async function odswiez() {
